@@ -1,0 +1,131 @@
+//! DazyMC launcher entry point.
+//!
+//! Log format: `[HH:MM:SS] [LEVEL] [module] : message`
+//!
+//! Default filter:
+//!   `warn,dayz_horizon_m3=info`  — only our launcher's INFO/WARN/ERROR,
+//!   plus any WARN/ERROR from gpui/wgpu/etc. UI/component chatter is dropped.
+//!
+//! Env tags (DAYZ_MC_LOG):
+//!   - unset / empty        : quiet (default)
+//!   - verbose | debug      : our crate at debug  ([DETAIL] lines)
+//!   - trace | all          : our crate at trace  ([BACKEND] lines)
+//!   - everything           : all crates at trace (gpui, wgpu, winit, …)
+//!   - gpui                 : gpui + gpui_kit at debug (for animation debugging)
+//!   - any EnvFilter string : passed through verbatim
+//!
+//! RUST_LOG takes priority over DAYZ_MC_LOG if both are set.
+
+use anyhow::Result;
+use tracing_subscriber::prelude::*;
+
+mod app;
+mod assets;
+mod auth;
+mod client;
+mod data;
+mod deps;
+mod launcher;
+mod ui;
+
+/// Structured log formatter: `[HH:MM:SS] [LEVEL] [process] : message`
+struct LauncherFormat;
+
+impl<S, N> tracing_subscriber::fmt::FormatEvent<S, N> for LauncherFormat
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+    N: for<'a> tracing_subscriber::fmt::FormatFields<'a> + 'static,
+{
+    fn format_event(
+        &self,
+        ctx: &tracing_subscriber::fmt::FmtContext<'_, S, N>,
+        mut writer: tracing_subscriber::fmt::format::Writer<'_>,
+        event: &tracing::Event<'_>,
+    ) -> std::fmt::Result {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let secs_of_day = now % 86_400;
+        let hh = (secs_of_day / 3600) % 24;
+        let mm = (secs_of_day / 60) % 60;
+        let ss = secs_of_day % 60;
+
+        let target = event.metadata().target();
+        let process = target.split("::").last().unwrap_or(target);
+
+        let level_tag = match *event.metadata().level() {
+            tracing::Level::ERROR => "ERROR  ",
+            tracing::Level::WARN => "WARN   ",
+            tracing::Level::INFO => "INFO   ",
+            tracing::Level::DEBUG => "DETAIL ",
+            tracing::Level::TRACE => "BACKEND",
+        };
+
+        write!(
+            writer,
+            "[{:02}:{:02}:{:02}] [{}] [{}] : ",
+            hh, mm, ss, level_tag, process
+        )?;
+
+        ctx.field_format().format_fields(writer.by_ref(), event)?;
+        writeln!(writer)
+    }
+}
+
+fn resolve_filter() -> String {
+    let default_filter = "warn,dayz_horizon_m3=info";
+
+    let from_tag = match std::env::var("DAYZ_MC_LOG").as_deref() {
+        Ok("verbose") | Ok("debug") | Ok("DETAIL") => {
+            Some("warn,dayz_horizon_m3=debug".to_string())
+        }
+        Ok("trace") | Ok("all") | Ok("BACKEND") => {
+            Some("warn,dayz_horizon_m3=trace".to_string())
+        }
+        Ok("everything") => Some("trace".to_string()),
+        Ok("gpui") => Some("warn,gpui=debug,gpui_kit=debug".to_string()),
+        Ok(other) if !other.is_empty() => Some(other.to_string()),
+        _ => None,
+    };
+
+    std::env::var("RUST_LOG").ok().or(from_tag).unwrap_or_else(|| default_filter.to_string())
+}
+
+fn main() -> Result<()> {
+    let filter = resolve_filter();
+
+    tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::EnvFilter::try_new(&filter).unwrap_or_else(|_| {
+                tracing_subscriber::EnvFilter::new("warn,dayz_horizon_m3=info")
+            }),
+        )
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_target(false)
+                .with_level(false)
+                .event_format(LauncherFormat),
+        )
+        .init();
+
+    tracing::info!("Starting DazyMC launcher v{}", env!("CARGO_PKG_VERSION"));
+    tracing::debug!("Log filter active: {}", filter);
+
+    // Ensure the dayz-mc data folder tree exists before UI starts.
+    match data::ensure_initialized() {
+        Ok(()) => {
+            if let Ok(dir) = data::data_dir() {
+                tracing::info!("Data folder ready: {}", dir.display());
+            }
+        }
+        Err(e) => {
+            tracing::error!("Data folder init failed: {e}");
+        }
+    }
+
+    app::run()
+}
