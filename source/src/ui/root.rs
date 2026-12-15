@@ -111,7 +111,7 @@ impl Render for RootView {
         if self.splash_active {
             let now_ms = self.splash_started.elapsed().as_secs_f64() * 1000.0;
 
-            let icon_policy = Spring::new(Duration::from_millis(380)).with_damping(0.56);
+            let icon_policy = Spring::new(Duration::from_millis(820)).with_damping(0.56);
             let icon_p_raw = if !self.splash_icon_primed {
                 let _ = spring("splash-icon-pop", 0.0, icon_policy, window, cx);
                 self.splash_icon_primed = true;
@@ -120,8 +120,8 @@ impl Render for RootView {
                 spring("splash-icon-pop", 1.0, icon_policy, window, cx)
             };
 
-            let content_policy = Spring::new(Duration::from_millis(540)).with_damping(0.78);
-            let content_p_raw = if now_ms < 480.0 {
+            let content_policy = Spring::new(Duration::from_millis(960)).with_damping(0.78);
+            let content_p_raw = if now_ms < 1150.0 {
                 0.0
             } else if !self.splash_content_primed {
                 let _ = spring("splash-content-up", 0.0, content_policy, window, cx);
@@ -132,20 +132,20 @@ impl Render for RootView {
             };
             let content_p = content_p_raw.clamp(0.0, 1.0);
 
-            let drop_t = ((now_ms - 420.0) / 1000.0).max(0.0) as f32;
-            let drop_y = if now_ms >= 420.0 {
+            let drop_t = ((now_ms - 1150.0) / 1900.0).max(0.0) as f32;
+            let drop_y = if now_ms >= 1150.0 {
                 1600.0 * drop_t * drop_t
             } else {
                 0.0
             };
-            let icon_alpha = if now_ms >= 420.0 {
-                (1.0 - drop_t / 0.72).clamp(0.0, 1.0)
+            let icon_alpha = if now_ms >= 1150.0 {
+                (1.0 - drop_t / 1.40).clamp(0.0, 1.0)
             } else {
                 1.0
             };
             let icon_scale = 0.70 + 0.30 * icon_p_raw;
 
-            if now_ms > 1480.0 {
+            if now_ms > 3500.0 {
                 self.splash_active = false;
             }
             window.request_animation_frame();
@@ -186,7 +186,11 @@ impl Render for RootView {
                             div()
                                 .mt(px(drop_y))
                                 .opacity(icon_alpha)
-                                .child(crate::assets::launcher_icon(112.0 * icon_scale)),
+                                .child(crate::assets::launcher_icon(
+                                    112.0 * icon_scale,
+                                    1280.0,
+                                    1.0,
+                                )),
                         ),
                 )
                 .child(
@@ -210,7 +214,6 @@ impl Render for RootView {
                     self.login = None;
                 }
             }
-            window.request_animation_frame();
             window.request_animation_frame();
             cx.notify();
         }

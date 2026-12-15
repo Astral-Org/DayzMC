@@ -16,6 +16,7 @@ use gpui_kit_material::shapes::{ShapeFrame, ShapeKind};
 use std::time::Instant;
 
 use crate::data;
+use crate::ui::components::m3_pill::{m3_pill, M3PillState, M3PillVariant};
 use crate::ui::root::RootView;
 
 // ─── M3 Expressive Dark Tonal Roles (Java Blue seed) ───────────────────────
@@ -591,6 +592,12 @@ pub struct JavaClientView {
     nav_indicator: M3Motion,
     logo_morph: M3Motion,
     check_morph: [M3Motion; 3],
+
+    pill_create: M3PillState,
+    pill_create_drop: M3PillState,
+    pill_import: M3PillState,
+    pill_move_rust: M3PillState,
+    pill_fab: M3PillState,
 }
 
 impl JavaClientView {
@@ -641,6 +648,11 @@ impl JavaClientView {
                 M3Motion::spatial_fast(if signed_in { 1.0 } else { 0.0 }, now),
                 M3Motion::spatial_fast(0.0, now),
             ],
+            pill_create: M3PillState::new(now),
+            pill_create_drop: M3PillState::new(now),
+            pill_import: M3PillState::new(now),
+            pill_move_rust: M3PillState::new(now),
+            pill_fab: M3PillState::new(now),
         }
     }
 
@@ -700,13 +712,24 @@ impl JavaClientView {
                 animating = true;
             }
         }
+        for p in [
+            &mut self.pill_create,
+            &mut self.pill_create_drop,
+            &mut self.pill_import,
+            &mut self.pill_move_rust,
+            &mut self.pill_fab,
+        ] {
+            if p.tick(now_ms) {
+                animating = true;
+            }
+        }
 
         animating
     }
 
     fn render_topbar(&mut self, now_ms: f64, cx: &mut Context<Self>) -> impl IntoElement {
         let hover_move = self.hover_move_rust.sample(now_ms);
-        let rust_scale = 1.0 + 0.045 * hover_move;
+        let _rust_scale = 1.0 + 0.045 * hover_move;
         let shape_t = self.logo_morph.sample(now_ms).clamp(0.0, 1.0);
 
         div()
@@ -755,6 +778,8 @@ impl JavaClientView {
                             )
                             .child(crate::assets::launcher_icon(
                                 36.0 + 4.0 * shape_t.clamp(0.0, 1.0),
+                                1280.0,
+                                1.0,
                             )),
                     )
                     .child(
@@ -839,69 +864,42 @@ impl JavaClientView {
                     ),
             )
             .child(div().flex_1())
-            // Top-right: M3 Expressive "Move to Rust" pill (replaces No instances running)
-            .child(
+            // Top-right: M3 Expressive "Move to Rust" pill
+            .child(m3_pill(
+                "java-pill-move-rust",
+                &mut self.pill_move_rust,
+                |v: &mut JavaClientView| &mut v.pill_move_rust,
+                M3PillVariant::Tonal {
+                    bg: 0x232B3A,
+                    fg: 0xEAEFFB,
+                },
+                None,
+                38.0,
+                now_ms,
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(9.0))
-                    .px(px(15.0))
-                    .py(px(9.0))
-                    .rounded_full()
-                    .bg(rgba_hex(
-                        if hover_move > 0.5 {
-                            RUST_CONTAINER
-                        } else {
-                            SURFACE_CONTAINER_HIGH
-                        },
-                        0.95,
-                    ))
-                    .cursor_pointer()
-                    .id("java-move-rust")
-                    .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
-                        let now = this.start_time.elapsed().as_secs_f64() * 1000.0;
-                        this.hover_move_rust
-                            .set_target(if *hovered { 1.0 } else { 0.0 }, now);
-                        cx.notify();
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            tracing::info!("Switching back to engine selector (Rust / Java)");
-                            this.go_to_mode_select(cx);
-                        }),
-                    )
+                    .gap(px(8.0))
                     .child(
                         div()
-                            .w(px(22.0 * rust_scale.max(0.8)))
-                            .h(px(22.0 * rust_scale.max(0.8)))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(paint_morph_shape(
-                                ShapeKind::SoftBurst,
-                                ShapeKind::Flower,
-                                hover_move.clamp(0.0, 1.0),
-                                22.0,
-                                24.0 * hover_move,
-                                rgba_hex(RUST_ACCENT, 1.0),
-                            )),
+                            .w(px(10.0))
+                            .h(px(10.0))
+                            .rounded_full()
+                            .bg(rgba_hex(RUST_ACCENT, 1.0)),
                     )
                     .child(
                         div()
                             .text_size(px(13.0))
-                            .text_color(rgba_hex(
-                                if hover_move > 0.5 {
-                                    ON_RUST_CONTAINER
-                                } else {
-                                    ON_SURFACE
-                                },
-                                1.0,
-                            ))
+                            .text_color(rgba_hex(ON_SURFACE, 1.0))
                             .child("Move to Rust"),
                     ),
-            )
+                |this, _window, cx| {
+                    tracing::info!("Switching back to engine selector (Rust / Java)");
+                    this.go_to_mode_select(cx);
+                },
+                cx,
+            ))
             // Window chrome buttons (M3 tonal circles)
             .child(
                 div()
@@ -962,7 +960,7 @@ impl JavaClientView {
     }
 
     fn render_rail(&mut self, now_ms: f64, cx: &mut Context<Self>) -> impl IntoElement {
-        let fab_hover = self.hover_fab.sample(now_ms);
+        let _fab_hover = self.hover_fab.sample(now_ms);
         let nav_pos = self.nav_indicator.sample(now_ms);
 
         let nav_icons: [AnyElement; 5] = [
@@ -986,36 +984,25 @@ impl JavaClientView {
             .border_r_1()
             .border_color(rgba_hex(0xFFFFFF, 0.05));
 
-        // M3 Expressive FAB (morphing circle <-> Cookie4Sided, bouncy hover)
+        // M3 Expressive FAB — crisp circle pill with pointer light circle
         rail = rail.child(
-            div()
-                .relative()
-                .w(px(56.0))
-                .h(px(56.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .mb(px(8.0))
-                .id("java-fab")
-                .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
-                    let now = this.start_time.elapsed().as_secs_f64() * 1000.0;
-                    this.hover_fab
-                        .set_target(if *hovered { 1.0 } else { 0.0 }, now);
-                    cx.notify();
-                }))
-                .child(paint_morph_shape(
-                    ShapeKind::Cookie12Sided,
-                    ShapeKind::Cookie9Sided,
-                    fab_hover.clamp(0.0, 1.0),
-                    56.0,
-                    12.0 * fab_hover,
-                    rgba_hex(PRIMARY_CONTAINER, 1.0),
-                ))
-                .child(ic_play(
-                    20.0 + 2.0 * fab_hover,
-                    rgba_hex(ON_PRIMARY_CONTAINER, 1.0),
-                )),
+            div().mb(px(8.0)).child(m3_pill(
+                "java-pill-fab",
+                &mut self.pill_fab,
+                |v: &mut JavaClientView| &mut v.pill_fab,
+                M3PillVariant::Filled {
+                    bg: PRIMARY,
+                    fg: ON_PRIMARY,
+                },
+                Some(56.0),
+                56.0,
+                now_ms,
+                ic_play(20.0, rgba_hex(ON_PRIMARY, 1.0)),
+                |_, _window, _cx| {
+                    tracing::info!("Rail play FAB clicked");
+                },
+                cx,
+            )),
         );
 
         // Active M3 Expressive pill indicator + 5 rail items
@@ -1129,7 +1116,7 @@ impl JavaClientView {
 
         let h_create = self.hover_create.sample(now_ms);
         let h_drop = self.hover_create_drop.sample(now_ms);
-        let h_import = self.hover_import.sample(now_ms);
+        let _h_import = self.hover_import.sample(now_ms);
 
         let logo_t = self.logo_morph.sample(now_ms).clamp(0.0, 1.0);
 
@@ -1139,7 +1126,7 @@ impl JavaClientView {
         let bottom_y = 16.0 * (1.0 - p_bottom);
 
         let hero_scale = 0.86 + 0.14 * p_hero;
-        let btn_scale = 1.0 + 0.045 * h_create + 0.025 * h_drop;
+        let _btn_scale = 1.0 + 0.045 * h_create + 0.025 * h_drop;
 
         let clock = (now_ms / 1000.0) as f32;
 
@@ -1193,6 +1180,8 @@ impl JavaClientView {
                                             ))
                                             .child(crate::assets::launcher_icon(
                                                 96.0 * hero_scale + 4.0 * logo_t,
+                                                1280.0,
+                                                1.0,
                                             )),
                                     )
                                     .child(
@@ -1209,83 +1198,67 @@ impl JavaClientView {
                                             .child("Ready to start playing?"),
                                     ),
                             )
-                            // Split Expressive Button (+50ms stagger)
+                            // Split Expressive Pill Button (+50ms stagger)
+                            // Main action pill on left + separate selector pill on right (Caelestia reversed)
                             .child(
                                 div()
                                     .mt(px(26.0 + action_y))
                                     .opacity(0.35 + 0.65 * p_action.clamp(0.0, 1.0))
-                                    .child(
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(10.0))
+                                    .child(m3_pill(
+                                        "java-pill-create",
+                                        &mut self.pill_create,
+                                        |v: &mut JavaClientView| &mut v.pill_create,
+                                        M3PillVariant::Filled {
+                                            bg: PRIMARY,
+                                            fg: ON_PRIMARY,
+                                        },
+                                        None,
+                                        50.0,
+                                        now_ms,
                                         div()
                                             .flex()
                                             .flex_row()
                                             .items_center()
-                                            .rounded_full()
-                                            .bg(rgba_hex(PRIMARY, 1.0))
-                                            .overflow_hidden()
-                                            .cursor_pointer()
-                                            // Primary segment
+                                            .gap(px(9.0))
+                                            .child(ic_plus(
+                                                16.0,
+                                                rgba_hex(ON_PRIMARY, 1.0),
+                                            ))
                                             .child(
                                                 div()
-                                                    .flex()
-                                                    .flex_row()
-                                                    .items_center()
-                                                    .gap(px(10.0))
-                                                    .pl(px(24.0))
-                                                    .pr(px(20.0))
-                                                    .py(px(15.0))
-                                                    .id("java-create")
-                                                    .on_hover(cx.listener(
-                                                        |this, hovered: &bool, _window, cx| {
-                                                            let now = this.start_time.elapsed().as_secs_f64() * 1000.0;
-                                                            this.hover_create.set_target(
-                                                                if *hovered { 1.0 } else { 0.0 },
-                                                                now,
-                                                            );
-                                                            cx.notify();
-                                                        },
-                                                    ))
-                                                    .child(ic_plus(
-                                                        17.0 * btn_scale,
-                                                        rgba_hex(ON_PRIMARY, 1.0),
-                                                    ))
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(15.0))
-                                                            .text_color(rgba_hex(ON_PRIMARY, 1.0))
-                                                            .child("Create an instance"),
-                                                    ),
-                                            )
-                                            // Split divider
-                                            .child(
-                                                div()
-                                                    .w(px(1.5))
-                                                    .h(px(26.0))
-                                                    .bg(rgba_hex(ON_PRIMARY, 0.24)),
-                                            )
-                                            // Dropdown segment
-                                            .child(
-                                                div()
-                                                    .px(px(15.0))
-                                                    .py(px(14.0))
-                                                    .id("java-create-drop")
-                                                    .on_hover(cx.listener(
-                                                        |this, hovered: &bool, _window, cx| {
-                                                            let now = this.start_time.elapsed().as_secs_f64() * 1000.0;
-                                                            this.hover_create_drop.set_target(
-                                                                if *hovered { 1.0 } else { 0.0 },
-                                                                now,
-                                                            );
-                                                            cx.notify();
-                                                        },
-                                                    ))
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(14.0 + 2.0 * h_drop))
-                                                            .text_color(rgba_hex(ON_PRIMARY, 1.0))
-                                                            .child("⌄"),
-                                                    ),
+                                                    .text_size(px(14.5))
+                                                    .text_color(rgba_hex(ON_PRIMARY, 1.0))
+                                                    .child("Create an instance"),
                                             ),
-                                    ),
+                                        |_, _window, _cx| {
+                                            tracing::info!("Create an instance clicked");
+                                        },
+                                        cx,
+                                    ))
+                                    .child(m3_pill(
+                                        "java-pill-create-drop",
+                                        &mut self.pill_create_drop,
+                                        |v: &mut JavaClientView| &mut v.pill_create_drop,
+                                        M3PillVariant::Filled {
+                                            bg: PRIMARY,
+                                            fg: ON_PRIMARY,
+                                        },
+                                        Some(50.0),
+                                        50.0,
+                                        now_ms,
+                                        div()
+                                            .text_size(px(16.0))
+                                            .text_color(rgba_hex(ON_PRIMARY, 1.0))
+                                            .child("⌄"),
+                                        |_, _window, _cx| {
+                                            tracing::info!("Instance selector dropdown clicked");
+                                        },
+                                        cx,
+                                    )),
                             )
                             // Shortcut hint
                             .child(
@@ -1340,35 +1313,23 @@ impl JavaClientView {
                                     .text_color(rgba_hex(OUTLINE, 0.95))
                                     .child("Escaping another launcher?"),
                             )
-                            .child(
+                            .child(m3_pill(
+                                "java-pill-import",
+                                &mut self.pill_import,
+                                |v: &mut JavaClientView| &mut v.pill_import,
+                                M3PillVariant::Outlined {
+                                    bg: 0x232B3A,
+                                    border: 0xFFFFFF,
+                                    fg: 0xEAEFFB,
+                                },
+                                None,
+                                44.0,
+                                now_ms,
                                 div()
                                     .flex()
                                     .flex_row()
                                     .items_center()
-                                    .gap(px(10.0))
-                                    .px(px(20.0))
-                                    .py(px(12.0))
-                                    .rounded_full()
-                                    .bg(rgba_hex(
-                                        if h_import > 0.5 {
-                                            SURFACE_CONTAINER_HIGHEST
-                                        } else {
-                                            SURFACE_CONTAINER_HIGH
-                                        },
-                                        0.95,
-                                    ))
-                                    .cursor_pointer()
-                                    .id("java-import")
-                                    .on_hover(cx.listener(
-                                        |this, hovered: &bool, _window, cx| {
-                                            let now = this.start_time.elapsed().as_secs_f64() * 1000.0;
-                                            this.hover_import.set_target(
-                                                if *hovered { 1.0 } else { 0.0 },
-                                                now,
-                                            );
-                                            cx.notify();
-                                        },
-                                    ))
+                                    .gap(px(9.0))
                                     .child(ic_download(15.0, rgba_hex(ON_SURFACE, 0.92)))
                                     .child(
                                         div()
@@ -1376,7 +1337,11 @@ impl JavaClientView {
                                             .text_color(rgba_hex(ON_SURFACE, 0.95))
                                             .child("Import from launcher"),
                                     ),
-                            ),
+                                |_, _window, _cx| {
+                                    tracing::info!("Import from launcher clicked");
+                                },
+                                cx,
+                            )),
                     ),
             )
     }
@@ -1389,7 +1354,6 @@ impl JavaClientView {
         let p_right = self.entrance_right.sample(now_ms).clamp(0.0, 1.0);
         let h_java = self.hover_news_java.sample(now_ms);
         let h_rust = self.hover_news_rust.sample(now_ms);
-        let clock = (now_ms / 1000.0) as f32;
 
         let mut panel = div()
             .w(px(304.0))
@@ -1603,34 +1567,26 @@ impl JavaClientView {
                                 .set_target(if *hovered { 1.0 } else { 0.0 }, now);
                             cx.notify();
                         }))
-                        // Large morphing M3E shape artwork (no ads)
+                        // Clean M3 Expressive concentric circle artwork (no ads)
                         .child(
                             div()
                                 .absolute()
                                 .right(px(-8.0))
                                 .top(px(-10.0))
-                                .child(paint_morph_shape(
-                                    ShapeKind::Cookie9Sided,
-                                    ShapeKind::SoftBurst,
-                                    h_java.clamp(0.0, 1.0),
-                                    132.0 + 10.0 * h_java,
-                                    -12.0 + 18.0 * h_java + 4.0 * clock,
-                                    rgba_hex(PRIMARY_CONTAINER, 0.95),
-                                )),
+                                .w(px(132.0 + 8.0 * h_java))
+                                .h(px(132.0 + 8.0 * h_java))
+                                .rounded_full()
+                                .bg(rgba_hex(PRIMARY_CONTAINER, 0.85)),
                         )
                         .child(
                             div()
                                 .absolute()
-                                .right(px(18.0))
-                                .top(px(20.0))
-                                .child(paint_morph_shape(
-                                    ShapeKind::SoftBurst,
-                                    ShapeKind::Flower,
-                                    h_java.clamp(0.0, 1.0),
-                                    52.0,
-                                    20.0 * h_java,
-                                    rgba_hex(PRIMARY, 0.55),
-                                )),
+                                .right(px(16.0))
+                                .top(px(16.0))
+                                .w(px(56.0 + 8.0 * h_java))
+                                .h(px(56.0 + 8.0 * h_java))
+                                .rounded_full()
+                                .bg(rgba_hex(PRIMARY, 0.42)),
                         )
                         .child(
                             div()
@@ -1700,28 +1656,20 @@ impl JavaClientView {
                                 .absolute()
                                 .right(px(-8.0))
                                 .top(px(-10.0))
-                                .child(paint_morph_shape(
-                                    ShapeKind::Heart,
-                                    ShapeKind::Bun,
-                                    h_rust.clamp(0.0, 1.0),
-                                    132.0 + 10.0 * h_rust,
-                                    10.0 - 16.0 * h_rust - 4.0 * clock,
-                                    rgba_hex(0x7A3832, 0.95),
-                                )),
+                                .w(px(132.0 + 8.0 * h_rust))
+                                .h(px(132.0 + 8.0 * h_rust))
+                                .rounded_full()
+                                .bg(rgba_hex(0x7A3832, 0.85)),
                         )
                         .child(
                             div()
                                 .absolute()
-                                .right(px(18.0))
-                                .top(px(20.0))
-                                .child(paint_morph_shape(
-                                    ShapeKind::Bun,
-                                    ShapeKind::Cookie12Sided,
-                                    h_rust.clamp(0.0, 1.0),
-                                    52.0,
-                                    -18.0 * h_rust,
-                                    rgba_hex(RUST_ACCENT, 0.55),
-                                )),
+                                .right(px(16.0))
+                                .top(px(16.0))
+                                .w(px(56.0 + 8.0 * h_rust))
+                                .h(px(56.0 + 8.0 * h_rust))
+                                .rounded_full()
+                                .bg(rgba_hex(RUST_ACCENT, 0.42)),
                         )
                         .child(
                             div()

@@ -61,18 +61,29 @@ pub fn pick_size(window_width: f32, scale: f32) -> u32 {
     }
 }
 
-/// Returns `Some("assets/launcher.png")` if the embedded launcher icon exists.
-pub fn launcher_icon_uri() -> Option<String> {
-    if EmbeddedAssets::get("launcher.png").is_some() {
-        Some("assets/launcher.png".to_string())
-    } else {
-        None
+/// Returns `Some("assets/<size>/Try2hardx/launcher.png")` for the best
+/// embedded launcher icon.
+pub fn launcher_icon_uri(window_width: f32, scale: f32) -> Option<String> {
+    let preferred = pick_size(window_width, scale);
+    let cascade = match preferred {
+        512 => [512u32, 256, 128, 96],
+        256 => [256, 512, 128, 96],
+        128 => [128, 256, 96, 512],
+        _ => [96, 128, 256, 512],
+    };
+    for size in cascade {
+        let rel = format!("{}/Try2hardx/launcher.png", size);
+        if EmbeddedAssets::get(&rel).is_some() {
+            return Some(format!("assets/{}", rel));
+        }
     }
+    None
 }
 
-/// Launcher icon image sized to `icon_size`, with fallback monogram.
-pub fn launcher_icon(icon_size: f32) -> AnyElement {
-    if let Some(path) = launcher_icon_uri() {
+/// Launcher icon image sized to `icon_size`, loading `assets/Try2hardx/launcher.png`
+/// (or size-folder fallback), with a monogram fallback when no image exists.
+pub fn launcher_icon(icon_size: f32, window_width: f32, scale: f32) -> AnyElement {
+    if let Some(path) = launcher_icon_uri(window_width, scale) {
         img(SharedString::from(path))
             .w(px(icon_size))
             .h(px(icon_size))

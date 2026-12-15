@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use crate::assets::{engine_icon, Engine};
 use crate::data;
+use crate::ui::components::m3_pill::{m3_pill, rgba_hex as m3_rgba_hex, M3PillState, M3PillVariant};
 use crate::ui::root::RootView;
 
 fn rgba_hex(hex: u32, alpha: f32) -> Rgba {
@@ -102,6 +103,9 @@ pub struct ModeSelectView {
     cursor_y: f32,
     has_mouse_moved: bool,
     mouse_idle_secs: f32,
+    rust_btn_pill: M3PillState,
+    java_btn_pill: M3PillState,
+    start_time: std::time::Instant,
 }
 
 impl ModeSelectView {
@@ -117,6 +121,9 @@ impl ModeSelectView {
             cursor_y: 0.0,
             has_mouse_moved: false,
             mouse_idle_secs: 10.0,
+            rust_btn_pill: M3PillState::new(0.0),
+            java_btn_pill: M3PillState::new(0.0),
+            start_time: std::time::Instant::now(),
         }
     }
 }
@@ -163,8 +170,13 @@ impl Render for ModeSelectView {
             cx,
         );
 
+        let now_ms = self.start_time.elapsed().as_secs_f64() * 1000.0;
+        let pills_unsettled =
+            self.rust_btn_pill.tick(now_ms) || self.java_btn_pill.tick(now_ms);
+
         let settling = (rust_lift - if rust_hovered { 1.0 } else { 0.0 }).abs() > 0.002
             || (java_lift - if java_hovered { 1.0 } else { 0.0 }).abs() > 0.002
+            || pills_unsettled
             || (p_raw - 1.0).abs() > 0.002;
         if settling || (self.has_mouse_moved && self.mouse_idle_secs < 3.05) {
             window.request_animation_frame();
@@ -226,8 +238,8 @@ impl Render for ModeSelectView {
         let rust_body = rgba_hex(0xDCC1BD, 0.92);
         let _rust_chip_bg = rgba_hex(0x5D3F3B, 1.0);
         let _rust_chip_fg = rgba_hex(0xFFDAD6, 1.0);
-        let rust_btn_bg = rgba_hex(0xFFB4A8, 1.0);
-        let rust_btn_fg = rgba_hex(0x690005, 1.0);
+        let _rust_btn_bg = rgba_hex(0xFFB4A8, 1.0);
+        let _rust_btn_fg = rgba_hex(0x690005, 1.0);
 
         // Java palette (M3 dark blue tonal).
         let java_card_base = rgba_hex(0x14192A, 1.0);
@@ -241,8 +253,8 @@ impl Render for ModeSelectView {
         let java_body = rgba_hex(0xC2C6DC, 0.92);
         let _java_chip_bg = rgba_hex(0x2F4067, 1.0);
         let _java_chip_fg = rgba_hex(0xD9E2FF, 1.0);
-        let java_btn_bg = rgba_hex(0xB4C5FF, 1.0);
-        let java_btn_fg = rgba_hex(0x002A78, 1.0);
+        let _java_btn_bg = rgba_hex(0xB4C5FF, 1.0);
+        let _java_btn_fg = rgba_hex(0x002A78, 1.0);
 
         // Hero morph sizes/rotations.
         let rust_hero_size = 190.0 + 16.0 * rust_lift;
@@ -428,33 +440,31 @@ impl Render for ModeSelectView {
                                     .child("High-performance native Rust runtime. Instant startup, low memory footprint, Vulkan/wgpu rendering."),
                             )
                             .child(
-                                div()
-                                    .mt(px(8.0))
-                                    .w(px(196.0))
-                                    .h(px(46.0))
-                                    .rounded_full()
-                                    .bg(rust_btn_bg)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|_, _, _, _cx| {
-                                            if let Ok(mut s) = data::load_settings() {
-                                                s.engine = Some("rust".into());
-                                                let _ = data::save_settings(&s);
-                                            }
-                                            let _ = data::set_enginepage_selected(true);
-                                            tracing::info!("Engine selected: Rust");
-                                        }),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(14.0))
-                                            .text_color(rust_btn_fg)
-                                            .child("Choose Rust"),
-                                    ),
+                                div().mt(px(8.0)).child(m3_pill(
+                                    "mode-btn-rust",
+                                    &mut self.rust_btn_pill,
+                                    |v: &mut ModeSelectView| &mut v.rust_btn_pill,
+                                    M3PillVariant::Filled {
+                                        bg: 0xFFB4A8,
+                                        fg: 0x690005,
+                                    },
+                                    Some(204.0),
+                                    52.0,
+                                    now_ms,
+                                    div()
+                                        .text_size(px(14.5))
+                                        .text_color(m3_rgba_hex(0x690005, 1.0))
+                                        .child("Choose Rust"),
+                                    |_, _window, _cx| {
+                                        if let Ok(mut s) = data::load_settings() {
+                                            s.engine = Some("rust".into());
+                                            let _ = data::save_settings(&s);
+                                        }
+                                        let _ = data::set_enginepage_selected(true);
+                                        tracing::info!("Engine selected: Rust");
+                                    },
+                                    cx,
+                                )),
                             ),
                     )
                     // ================= JAVA CARD =================
@@ -529,38 +539,36 @@ impl Render for ModeSelectView {
                                     .child("Official Minecraft: Java Edition runtime. Full compatibility with vanilla, Fabric, Forge, and mods."),
                             )
                             .child(
-                                div()
-                                    .mt(px(8.0))
-                                    .w(px(196.0))
-                                    .h(px(46.0))
-                                    .rounded_full()
-                                    .bg(java_btn_bg)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, _, cx| {
-                                            if let Ok(mut s) = data::load_settings() {
-                                                s.engine = Some("java".into());
-                                                let _ = data::save_settings(&s);
-                                            }
-                                            let _ = data::set_enginepage_selected(true);
-                                            tracing::info!("Engine selected: Java");
-                                            if let Some(parent) = this.parent.upgrade() {
-                                                parent.update(cx, |root, cx| {
-                                                    root.open_java_client(cx);
-                                                });
-                                            }
-                                        }),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(14.0))
-                                            .text_color(java_btn_fg)
-                                            .child("Choose Java"),
-                                    ),
+                                div().mt(px(8.0)).child(m3_pill(
+                                    "mode-btn-java",
+                                    &mut self.java_btn_pill,
+                                    |v: &mut ModeSelectView| &mut v.java_btn_pill,
+                                    M3PillVariant::Filled {
+                                        bg: 0xB4C5FF,
+                                        fg: 0x002A78,
+                                    },
+                                    Some(204.0),
+                                    52.0,
+                                    now_ms,
+                                    div()
+                                        .text_size(px(14.5))
+                                        .text_color(m3_rgba_hex(0x002A78, 1.0))
+                                        .child("Choose Java"),
+                                    |this, _window, cx| {
+                                        if let Ok(mut s) = data::load_settings() {
+                                            s.engine = Some("java".into());
+                                            let _ = data::save_settings(&s);
+                                        }
+                                        let _ = data::set_enginepage_selected(true);
+                                        tracing::info!("Engine selected: Java");
+                                        if let Some(parent) = this.parent.upgrade() {
+                                            parent.update(cx, |root, cx| {
+                                                root.open_java_client(cx);
+                                            });
+                                        }
+                                    },
+                                    cx,
+                                )),
                             ),
                     ),
             )

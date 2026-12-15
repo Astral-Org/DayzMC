@@ -8,13 +8,14 @@
 use gpui_kit::base::{spring, Spring};
 use gpui_kit::*;
 use gpui_kit_material::prelude::*;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub mod microsoft;
 pub mod offline;
 
 use self::microsoft::MicrosoftLogin;
 use self::offline::OfflineLogin;
+use crate::ui::components::m3_pill::{m3_pill, rgba_hex, M3PillState, M3PillVariant};
 use crate::ui::root::RootView;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -50,6 +51,10 @@ pub struct LoginView {
     morph_initialized: bool,
     microsoft: Option<Entity<MicrosoftLogin>>,
     offline: Option<Entity<OfflineLogin>>,
+    start_time: Instant,
+    btn_ms_pill: M3PillState,
+    btn_offline_pill: M3PillState,
+    btn_notnow_pill: M3PillState,
 }
 
 impl LoginView {
@@ -65,6 +70,10 @@ impl LoginView {
             morph_initialized: false,
             microsoft: None,
             offline: None,
+            start_time: Instant::now(),
+            btn_ms_pill: M3PillState::new(0.0),
+            btn_offline_pill: M3PillState::new(0.0),
+            btn_notnow_pill: M3PillState::new(0.0),
         }
     }
 
@@ -114,14 +123,120 @@ impl LoginView {
     fn render_screen_content(
         &mut self,
         screen: LoginScreen,
+        now_ms: f64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match screen {
-            LoginScreen::Welcome => render_welcome(cx).into_any_element(),
+            LoginScreen::Welcome => self.render_welcome(now_ms, cx).into_any_element(),
             LoginScreen::Microsoft => self.ensure_microsoft(cx).into_any_element(),
             LoginScreen::Offline => self.ensure_offline(window, cx).into_any_element(),
         }
+    }
+
+    fn render_welcome(&mut self, now_ms: f64, cx: &mut Context<Self>) -> impl IntoElement {
+        let ms_pill = m3_pill(
+            "login-btn-ms",
+            &mut self.btn_ms_pill,
+            |v: &mut LoginView| &mut v.btn_ms_pill,
+            M3PillVariant::Filled {
+                bg: 0xB4C5FF,
+                fg: 0x002A78,
+            },
+            Some(480.0),
+            52.0,
+            now_ms,
+            div()
+                .text_size(px(15.0))
+                .text_color(rgba_hex(0x002A78, 1.0))
+                .child("Sign in with Microsoft"),
+            |this, _window, cx| {
+                this.navigate_to(LoginScreen::Microsoft, cx);
+            },
+            cx,
+        );
+
+        let offline_pill = m3_pill(
+            "login-btn-offline",
+            &mut self.btn_offline_pill,
+            |v: &mut LoginView| &mut v.btn_offline_pill,
+            M3PillVariant::Outlined {
+                bg: 0x000000,
+                border: 0x7A8296,
+                fg: 0xB6C0D6,
+            },
+            Some(480.0),
+            50.0,
+            now_ms,
+            div()
+                .text_size(px(14.5))
+                .text_color(rgba_hex(0xB6C0D6, 0.92))
+                .child("Sign in with Offline Account"),
+            |this, _window, cx| {
+                this.navigate_to(LoginScreen::Offline, cx);
+            },
+            cx,
+        );
+
+        let notnow_pill = m3_pill(
+            "login-btn-notnow",
+            &mut self.btn_notnow_pill,
+            |v: &mut LoginView| &mut v.btn_notnow_pill,
+            M3PillVariant::Text { fg: 0xB4C5FF },
+            Some(160.0),
+            44.0,
+            now_ms,
+            div()
+                .text_size(px(14.0))
+                .text_color(rgba_hex(0xB4C5FF, 1.0))
+                .child("Not now"),
+            |this, _window, cx| {
+                if let Some(parent) = this.parent.upgrade() {
+                    parent.update(cx, |root, cx| root.open_mode_select(cx));
+                }
+            },
+            cx,
+        );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(16.0))
+            .child(
+                div()
+                    .text_size(px(14.0))
+                    .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                    .child("Account"),
+            )
+            .child(
+                div()
+                    .text_size(px(32.0))
+                    .text_color(color(ColorRole::ON_SURFACE))
+                    .child("Sign in to play"),
+            )
+            .child(
+                div()
+                    .text_size(px(14.0))
+                    .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                    .child("Horizon needs a Microsoft account that owns Minecraft: Java Edition, like other launchers."),
+            )
+            .child(
+                div()
+                    .text_size(px(14.0))
+                    .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                    .child("No Minecraft install needed: Horizon downloads it from Mojang for your account."),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(12.0))
+                    .mt(px(18.0))
+                    .child(ms_pill)
+                    .child(offline_pill)
+                    .child(notnow_pill),
+            )
     }
 }
 
@@ -136,6 +251,15 @@ fn lerp_rgba(a: Rgba, b: Rgba, t: f32) -> Rgba {
 
 impl Render for LoginView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let now_ms = self.start_time.elapsed().as_secs_f64() * 1000.0;
+        let pills_unsettled = self.btn_ms_pill.tick(now_ms)
+            || self.btn_offline_pill.tick(now_ms)
+            || self.btn_notnow_pill.tick(now_ms);
+        if pills_unsettled {
+            window.request_animation_frame();
+            cx.notify();
+        }
+
         // Advance / finish the transition timer.
         if self.transitioning {
             window.request_animation_frame();
@@ -211,8 +335,10 @@ impl Render for LoginView {
             .bg(card_bg);
 
         if self.transitioning {
-            let old_content = self.render_screen_content(self.prev_screen, window, cx);
-            let new_content = self.render_screen_content(self.screen, window, cx);
+            let old_content =
+                self.render_screen_content(self.prev_screen, now_ms, window, cx);
+            let new_content =
+                self.render_screen_content(self.screen, now_ms, window, cx);
 
             // Content rides the same spring, so it can slightly overshoot too.
             let old_slide = -16.0 * p_raw;
@@ -238,7 +364,7 @@ impl Render for LoginView {
                         .child(new_content),
                 );
         } else {
-            let current = self.render_screen_content(self.screen, window, cx);
+            let current = self.render_screen_content(self.screen, now_ms, window, cx);
             card = card.child(div().absolute().inset_0().p(px(32.0)).child(current));
         }
 
@@ -252,69 +378,4 @@ impl Render for LoginView {
     }
 }
 
-fn render_welcome(cx: &mut Context<LoginView>) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(16.0))
-        .child(
-            div()
-                .text_size(px(14.0))
-                .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                .child("Account"),
-        )
-        .child(
-            div()
-                .text_size(px(32.0))
-                .text_color(color(ColorRole::ON_SURFACE))
-                .child("Sign in to play"),
-        )
-        .child(
-            div()
-                .text_size(px(14.0))
-                .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                .child("Horizon needs a Microsoft account that owns Minecraft: Java Edition, like other launchers."),
-        )
-        .child(
-            div()
-                .text_size(px(14.0))
-                .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                .child("No Minecraft install needed: Horizon downloads it from Mojang for your account."),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(12.0))
-                .mt(px(16.0))
-                .child(
-                    div().w_full().child(
-                        material_button("btn-ms", ButtonVariant::Filled)
-                            .child("Sign in with Microsoft")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.navigate_to(LoginScreen::Microsoft, cx);
-                            })),
-                    ),
-                )
-                .child(
-                    div().w_full().child(
-                        material_button("btn-offline", ButtonVariant::Outlined)
-                            .child("Sign in with Offline Account")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.navigate_to(LoginScreen::Offline, cx);
-                            })),
-                    ),
-                )
-                .child(
-                    div().w_full().child(
-                        material_button("btn-not-now", ButtonVariant::Text)
-                            .child("Not now")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(parent) = this.parent.upgrade() {
-                                    parent.update(cx, |root, cx| root.open_mode_select(cx));
-                                }
-                            })),
-                    ),
-                ),
-        )
-}
+
