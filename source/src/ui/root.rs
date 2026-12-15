@@ -35,6 +35,10 @@ pub struct RootView {
     login: Option<Entity<LoginView>>,
     mode_select: Option<Entity<ModeSelectView>>,
     java_client: Option<Entity<JavaClientView>>,
+    splash_active: bool,
+    splash_started: std::time::Instant,
+    splash_icon_primed: bool,
+    splash_content_primed: bool,
 }
 
 impl RootView {
@@ -52,6 +56,10 @@ impl RootView {
             login: Some(login),
             mode_select: None,
             java_client: None,
+            splash_active: true,
+            splash_started: std::time::Instant::now(),
+            splash_icon_primed: false,
+            splash_content_primed: false,
         }
     }
 
@@ -100,6 +108,98 @@ impl RootView {
 
 impl Render for RootView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.splash_active {
+            let now_ms = self.splash_started.elapsed().as_secs_f64() * 1000.0;
+
+            let icon_policy = Spring::new(Duration::from_millis(380)).with_damping(0.56);
+            let icon_p_raw = if !self.splash_icon_primed {
+                let _ = spring("splash-icon-pop", 0.0, icon_policy, window, cx);
+                self.splash_icon_primed = true;
+                0.0
+            } else {
+                spring("splash-icon-pop", 1.0, icon_policy, window, cx)
+            };
+
+            let content_policy = Spring::new(Duration::from_millis(540)).with_damping(0.78);
+            let content_p_raw = if now_ms < 480.0 {
+                0.0
+            } else if !self.splash_content_primed {
+                let _ = spring("splash-content-up", 0.0, content_policy, window, cx);
+                self.splash_content_primed = true;
+                0.0
+            } else {
+                spring("splash-content-up", 1.0, content_policy, window, cx)
+            };
+            let content_p = content_p_raw.clamp(0.0, 1.0);
+
+            let drop_t = ((now_ms - 420.0) / 1000.0).max(0.0) as f32;
+            let drop_y = if now_ms >= 420.0 {
+                1600.0 * drop_t * drop_t
+            } else {
+                0.0
+            };
+            let icon_alpha = if now_ms >= 420.0 {
+                (1.0 - drop_t / 0.72).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let icon_scale = 0.70 + 0.30 * icon_p_raw;
+
+            if now_ms > 1480.0 {
+                self.splash_active = false;
+            }
+            window.request_animation_frame();
+            cx.notify();
+
+            let vp = window.viewport_size();
+            let vp_h: f32 = vp.height.into();
+            let content_slide = (1.0 - content_p) * (vp_h * 0.45);
+
+            let screen_el = match self.screen {
+                RootScreen::Login => div()
+                    .size_full()
+                    .when_some(self.login.clone(), |el, l| el.child(l))
+                    .into_any_element(),
+                RootScreen::ModeSelect => div()
+                    .size_full()
+                    .when_some(self.mode_select.clone(), |el, ms| el.child(ms))
+                    .into_any_element(),
+                RootScreen::JavaClient => div()
+                    .size_full()
+                    .when_some(self.java_client.clone(), |el, jc| el.child(jc))
+                    .into_any_element(),
+            };
+
+            return div()
+                .size_full()
+                .relative()
+                .overflow_hidden()
+                .bg(color(ColorRole::SURFACE))
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .mt(px(drop_y))
+                                .opacity(icon_alpha)
+                                .child(crate::assets::launcher_icon(112.0 * icon_scale)),
+                        ),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .mt(px(content_slide))
+                        .opacity(content_p)
+                        .child(screen_el),
+                )
+                .into_any_element();
+        }
+
         if self.transitioning {
             self.transition_timer -= 0.016;
             if self.transition_timer <= 0.0 {

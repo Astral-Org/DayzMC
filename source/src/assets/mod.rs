@@ -61,6 +61,41 @@ pub fn pick_size(window_width: f32, scale: f32) -> u32 {
     }
 }
 
+/// Returns `Some("assets/launcher.png")` if the embedded launcher icon exists.
+pub fn launcher_icon_uri() -> Option<String> {
+    if EmbeddedAssets::get("launcher.png").is_some() {
+        Some("assets/launcher.png".to_string())
+    } else {
+        None
+    }
+}
+
+/// Launcher icon image sized to `icon_size`, with fallback monogram.
+pub fn launcher_icon(icon_size: f32) -> AnyElement {
+    if let Some(path) = launcher_icon_uri() {
+        img(SharedString::from(path))
+            .w(px(icon_size))
+            .h(px(icon_size))
+            .into_any_element()
+    } else {
+        div()
+            .w(px(icon_size))
+            .h(px(icon_size))
+            .rounded(px(icon_size * 0.28))
+            .bg(rgba(0x28418FFF))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .text_size(px(icon_size * 0.46))
+                    .text_color(rgba(0xB4C5FFFF))
+                    .child("D"),
+            )
+            .into_any_element()
+    }
+}
+
 /// Returns `Some("assets/<size>/<engine>.png")` if the embedded PNG exists.
 pub fn icon_uri(engine: Engine, size: u32) -> Option<String> {
     let png = format!("{}/{}.png", size, engine.file_stem());

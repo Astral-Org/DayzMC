@@ -241,9 +241,6 @@ fn ambient_frost_backdrop(clock: f32) -> impl IntoElement {
                 if let Some(p) = f1.path(c1, side * 0.92) {
                     window.paint_path(p, rgba_hex(PRIMARY_CONTAINER, 0.13));
                 }
-                if let Some(p) = f1.path(c1, side * 0.72) {
-                    window.paint_path(p, rgba_hex(PRIMARY, 0.035));
-                }
 
                 // SoftBurst right-bottom ambient glow
                 let mut c2 = bounds.center();
@@ -258,9 +255,11 @@ fn ambient_frost_backdrop(clock: f32) -> impl IntoElement {
                 }
 
                 // Subtle Diamond dot matrix near hero
-                let cols = 18usize;
-                let rows = 11usize;
-                let spacing = 20.0f32;
+                // Sparse diamond dot matrix (10x6 ≈ 45 painted paths) so
+                // continuous ambient drift stays cheap.
+                let cols = 10usize;
+                let rows = 6usize;
+                let spacing = 26.0f32;
                 let grid_w = (cols - 1) as f32 * spacing;
                 let grid_h = (rows - 1) as f32 * spacing;
                 let start_x = w * 0.5 - grid_w * 0.5;
@@ -754,21 +753,9 @@ impl JavaClientView {
                                     cx.notify();
                                 }),
                             )
-                            .child(paint_morph_shape(
-                                ShapeKind::Cookie12Sided,
-                                ShapeKind::Cookie9Sided,
-                                shape_t,
-                                36.0,
-                                -8.0 + 16.0 * shape_t,
-                                rgba_hex(PRIMARY, 1.0),
-                            ))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .text_size(px(15.0))
-                                    .text_color(rgba_hex(ON_PRIMARY, 1.0))
-                                    .child("D"),
-                            ),
+                            .child(crate::assets::launcher_icon(
+                                36.0 + 4.0 * shape_t.clamp(0.0, 1.0),
+                            )),
                     )
                     .child(
                         div()
@@ -1204,20 +1191,9 @@ impl JavaClientView {
                                                 -10.0 + 6.0 * clock,
                                                 rgba_hex(PRIMARY, 0.16),
                                             ))
-                                            .child(paint_morph_shape(
-                                                ShapeKind::Cookie12Sided,
-                                                ShapeKind::Cookie9Sided,
-                                                logo_t,
-                                                96.0 * hero_scale,
-                                                -6.0 + 14.0 * logo_t,
-                                                rgba_hex(PRIMARY_CONTAINER, 1.0),
-                                            ))
-                                            .child(
-                                                div()
-                                                    .text_size(px(42.0 * hero_scale))
-                                                    .text_color(rgba_hex(PRIMARY, 1.0))
-                                                    .child("D"),
-                                            ),
+                                            .child(crate::assets::launcher_icon(
+                                                96.0 * hero_scale + 4.0 * logo_t,
+                                            )),
                                     )
                                     .child(
                                         div()
@@ -1795,13 +1771,11 @@ impl JavaClientView {
 impl Render for JavaClientView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now_ms = self.start_time.elapsed().as_secs_f64() * 1000.0;
-        let animating = self.tick_motions(now_ms);
+        let _animating = self.tick_motions(now_ms);
 
-        // Only drive frames while springs are actually settling.
-        if animating {
-            window.request_animation_frame();
-            cx.notify();
-        }
+        // Continuous Caelestia ambient drift; backdrop is optimized above.
+        window.request_animation_frame();
+        cx.notify();
 
         let topbar = self.render_topbar(now_ms, cx);
         let rail = self.render_rail(now_ms, cx);
