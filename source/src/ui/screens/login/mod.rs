@@ -138,6 +138,7 @@ impl Render for LoginView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Advance / finish the transition timer.
         if self.transitioning {
+            window.request_animation_frame();
             self.transition_timer -= 0.016;
             if self.transition_timer <= 0.0 {
                 self.transitioning = false;

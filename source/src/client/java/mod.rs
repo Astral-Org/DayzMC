@@ -9,7 +9,8 @@
 //!   M3E shapes (no unsupported backdrop-blur API forced).
 //! - News cards are pure M3 Expressive placeholders — NO ADS.
 
-use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::prelude::*;
+use gpui_kit::StatefulInteractiveElement;
 use gpui_kit::*;
 use gpui_kit_material::shapes::{ShapeFrame, ShapeKind};
 use std::time::Instant;
@@ -303,15 +304,10 @@ fn ic_play(size: f32, ink: Rgba) -> impl IntoElement {
         .justify_center()
         .child(
             div()
-                .ml(px(size * 0.08))
-                .w(px(0.0))
-                .h(px(0.0))
-                .border_t(px(size * 0.34))
-                .border_b(px(size * 0.34))
-                .border_l(px(size * 0.56))
-                .border_t_color(rgba(0x00000000))
-                .border_b_color(rgba(0x00000000))
-                .border_l_color(ink),
+                .ml(px(size * 0.06))
+                .text_size(px(size * 1.15))
+                .text_color(ink)
+                .child("▶"),
         )
 }
 
@@ -743,6 +739,7 @@ impl JavaClientView {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
+                            .id("java-logo-hover")
                             .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
                                 let now = this.start_time.elapsed().as_secs_f64() * 1000.0;
                                 this.logo_morph.set_target(if *hovered { 1.0 } else { 0.0 }, now);
@@ -874,6 +871,7 @@ impl JavaClientView {
                         0.95,
                     ))
                     .cursor_pointer()
+                    .id("java-move-rust")
                     .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
                         let now = this.start_time.elapsed().as_secs_f64() * 1000.0;
                         this.hover_move_rust
@@ -1012,6 +1010,7 @@ impl JavaClientView {
                 .justify_center()
                 .cursor_pointer()
                 .mb(px(8.0))
+                .id("java-fab")
                 .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
                     let now = this.start_time.elapsed().as_secs_f64() * 1000.0;
                     this.hover_fab
@@ -1047,6 +1046,7 @@ impl JavaClientView {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
+                .id(SharedString::from(format!("java-nav-{}", i)))
                 .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
                     let now = this.start_time.elapsed().as_secs_f64() * 1000.0;
                     this.hover_nav[i].set_target(if *hovered { 1.0 } else { 0.0 }, now);
@@ -1154,7 +1154,7 @@ impl JavaClientView {
         let hero_scale = 0.86 + 0.14 * p_hero;
         let btn_scale = 1.0 + 0.045 * h_create + 0.025 * h_drop;
 
-        let clock = now_ms / 1000.0;
+        let clock = (now_ms / 1000.0) as f32;
 
         div()
             .flex_1()
@@ -1257,6 +1257,7 @@ impl JavaClientView {
                                                     .pl(px(24.0))
                                                     .pr(px(20.0))
                                                     .py(px(15.0))
+                                                    .id("java-create")
                                                     .on_hover(cx.listener(
                                                         |this, hovered: &bool, _window, cx| {
                                                             let now = this.start_time.elapsed().as_secs_f64() * 1000.0;
@@ -1290,6 +1291,7 @@ impl JavaClientView {
                                                 div()
                                                     .px(px(15.0))
                                                     .py(px(14.0))
+                                                    .id("java-create-drop")
                                                     .on_hover(cx.listener(
                                                         |this, hovered: &bool, _window, cx| {
                                                             let now = this.start_time.elapsed().as_secs_f64() * 1000.0;
@@ -1380,6 +1382,7 @@ impl JavaClientView {
                                         0.95,
                                     ))
                                     .cursor_pointer()
+                                    .id("java-import")
                                     .on_hover(cx.listener(
                                         |this, hovered: &bool, _window, cx| {
                                             let now = this.start_time.elapsed().as_secs_f64() * 1000.0;
@@ -1410,7 +1413,7 @@ impl JavaClientView {
         let p_right = self.entrance_right.sample(now_ms).clamp(0.0, 1.0);
         let h_java = self.hover_news_java.sample(now_ms);
         let h_rust = self.hover_news_rust.sample(now_ms);
-        let clock = now_ms / 1000.0;
+        let clock = (now_ms / 1000.0) as f32;
 
         let mut panel = div()
             .w(px(304.0))
@@ -1463,6 +1466,7 @@ impl JavaClientView {
                     0.92,
                 ))
                 .cursor_pointer()
+                .id(SharedString::from(format!("java-check-{}", i)))
                 .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
                     let now = this.start_time.elapsed().as_secs_f64() * 1000.0;
                     this.hover_check[i].set_target(if *hovered { 1.0 } else { 0.0 }, now);
@@ -1616,6 +1620,7 @@ impl JavaClientView {
                             0.96,
                         ))
                         .cursor_pointer()
+                        .id("java-news-java")
                         .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
                             let now = this.start_time.elapsed().as_secs_f64() * 1000.0;
                             this.hover_news_java
@@ -1707,6 +1712,7 @@ impl JavaClientView {
                             0.96,
                         ))
                         .cursor_pointer()
+                        .id("java-news-rust")
                         .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
                             let now = this.start_time.elapsed().as_secs_f64() * 1000.0;
                             this.hover_news_rust
@@ -1791,9 +1797,9 @@ impl Render for JavaClientView {
         let now_ms = self.start_time.elapsed().as_secs_f64() * 1000.0;
         let animating = self.tick_motions(now_ms);
 
-        // Background clock needs animation frames for smooth Caelestia drift
-        window.request_animation_frame();
+        // Only drive frames while springs are actually settling.
         if animating {
+            window.request_animation_frame();
             cx.notify();
         }
 

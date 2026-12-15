@@ -5,7 +5,13 @@ use gpui_kit::base::{spring, Spring};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use gpui_kit_material::prelude::*;
+use gpui_kit_material::shapes::{ShapeFrame, ShapeKind};
 use std::time::Duration;
+
+fn rgba_hex(hex: u32, alpha: f32) -> Rgba {
+    let a = (alpha.clamp(0.0, 1.0) * 255.0) as u32;
+    rgba((hex << 8) | a)
+}
 
 use crate::client::java::JavaClientView;
 use crate::ui::screens::login::LoginView;
@@ -54,18 +60,15 @@ impl RootView {
         if self.transitioning || self.screen == RootScreen::ModeSelect {
             return;
         }
-        let from_login = self.screen == RootScreen::Login;
         self.prev_screen = self.screen;
         self.screen = RootScreen::ModeSelect;
-        if from_login {
-            self.transitioning = true;
-            self.transition_timer = 0.85;
-            self.transition_gen = self.transition_gen.wrapping_add(1);
-            let leaked: &'static str =
-                Box::leak(format!("root-morph-{}", self.transition_gen).into_boxed_str());
-            self.morph_id = Some(leaked);
-            self.morph_initialized = false;
-        }
+        self.transitioning = true;
+        self.transition_timer = 0.85;
+        self.transition_gen = self.transition_gen.wrapping_add(1);
+        let leaked: &'static str =
+            Box::leak(format!("root-morph-{}", self.transition_gen).into_boxed_str());
+        self.morph_id = Some(leaked);
+        self.morph_initialized = false;
 
         if self.mode_select.is_none() {
             let parent = cx.entity().downgrade();
@@ -75,9 +78,17 @@ impl RootView {
     }
 
     pub fn open_java_client(&mut self, cx: &mut Context<Self>) {
+        if self.transitioning || self.screen == RootScreen::JavaClient {
+            return;
+        }
+        self.prev_screen = self.screen;
         self.screen = RootScreen::JavaClient;
-        self.transitioning = false;
-        self.morph_id = None;
+        self.transitioning = true;
+        self.transition_timer = 0.85;
+        self.transition_gen = self.transition_gen.wrapping_add(1);
+        let leaked: &'static str =
+            Box::leak(format!("root-morph-{}", self.transition_gen).into_boxed_str());
+        self.morph_id = Some(leaked);
         self.morph_initialized = false;
         if self.java_client.is_none() {
             let parent = cx.entity().downgrade();
@@ -99,6 +110,8 @@ impl Render for RootView {
                     self.login = None;
                 }
             }
+            window.request_animation_frame();
+            window.request_animation_frame();
             cx.notify();
         }
 
@@ -164,6 +177,153 @@ impl Render for RootView {
                                 }),
                         ),
                 )
+                .into_any_element();
+        }
+
+        let is_mode_to_java = self.transitioning
+            && self.prev_screen == RootScreen::ModeSelect
+            && self.screen == RootScreen::JavaClient;
+        let is_java_to_mode = self.transitioning
+            && self.prev_screen == RootScreen::JavaClient
+            && self.screen == RootScreen::ModeSelect;
+
+        if is_mode_to_java || is_java_to_mode {
+            window.request_animation_frame();
+            let bounce = p_raw;
+            let ease = p;
+
+            // Rounded frame expands/collapses with spring overshoot
+            let frame_inset = (28.0 * (1.0 - bounce)).max(0.0);
+            let frame_radius = (32.0 * (1.0 - bounce)).clamp(0.0, 40.0);
+            let slide = if is_mode_to_java {
+                -18.0 * (1.0 - bounce)
+            } else {
+                18.0 * (1.0 - bounce)
+            };
+
+            // M3 Expressive morphing shape veil (Cookie12Sided <-> SoftBurst)
+            let veil = {
+                let target_x = if is_mode_to_java {
+                    vp_w * (0.62 - 0.12 * ease)
+                } else {
+                    vp_w * (0.50 + 0.10 * ease)
+                };
+                let target_y = vp_h * 0.50;
+                let side_factor = 0.38 + 1.18 * bounce;
+                let side = vp_w.max(vp_h) * side_factor;
+                let rot = if is_mode_to_java {
+                    -14.0 + 20.0 * bounce
+                } else {
+                    8.0 - 18.0 * bounce
+                };
+                let t = ease;
+                let main_alpha = 0.85 * (1.0 - ease).powi(2);
+                let halo_alpha = 0.30 * (1.0 - ease);
+
+                div()
+                    .absolute()
+                    .inset_0()
+                    .overflow_hidden()
+                    .child(
+                        canvas(
+                            |_, _, _| {},
+                            move |bounds, _, window, _| {
+                                let mut center = bounds.center();
+                                center.x = px(target_x);
+                                center.y = px(target_y);
+                                let (from, to, main_hex, halo_hex) = if is_mode_to_java {
+                                    (
+                                        ShapeKind::Cookie12Sided,
+                                        ShapeKind::SoftBurst,
+                                        0x28418F,
+                                        0xB4C5FF,
+                                    )
+                                } else {
+                                    (
+                                        ShapeKind::SoftBurst,
+                                        ShapeKind::Cookie9Sided,
+                                        0x3B1E1C,
+                                        0xFFB4A8,
+                                    )
+                                };
+                                let frame = ShapeFrame {
+                                    rotation_degrees: rot,
+                                    ..ShapeFrame::morph(from, to, t)
+                                };
+                                if let Some(path) = frame.path(center, side) {
+                                    window.paint_path(path, rgba_hex(main_hex, main_alpha));
+                                }
+                                if halo_alpha > 0.004 {
+                                    let halo = ShapeFrame {
+                                        rotation_degrees: -rot * 0.6,
+                                        ..ShapeFrame::still(ShapeKind::SoftBurst)
+                                    };
+                                    if let Some(path) = halo.path(center, side * 0.82) {
+                                        window.paint_path(path, rgba_hex(halo_hex, halo_alpha));
+                                    }
+                                }
+                            },
+                        )
+                        .size_full(),
+                    )
+            };
+
+            let old_layer = if is_mode_to_java {
+                div()
+                    .absolute()
+                    .left(px(frame_inset * 0.5))
+                    .top(px(frame_inset * 0.5 + slide * 0.35))
+                    .right(px(frame_inset * 0.5))
+                    .bottom(px(frame_inset * 0.5))
+                    .rounded(px(frame_radius))
+                    .overflow_hidden()
+                    .opacity((1.0 - ease).max(0.0))
+                    .when_some(self.mode_select.clone(), |el, ms| el.child(ms))
+            } else {
+                div()
+                    .absolute()
+                    .left(px(frame_inset * 0.5))
+                    .top(px(frame_inset * 0.5 - slide * 0.35))
+                    .right(px(frame_inset * 0.5))
+                    .bottom(px(frame_inset * 0.5))
+                    .rounded(px(frame_radius))
+                    .overflow_hidden()
+                    .opacity((1.0 - ease).max(0.0))
+                    .when_some(self.java_client.clone(), |el, jc| el.child(jc))
+            };
+
+            let new_layer = if is_mode_to_java {
+                div()
+                    .absolute()
+                    .left(px(frame_inset))
+                    .top(px(frame_inset + slide * 0.65))
+                    .right(px(frame_inset))
+                    .bottom(px(frame_inset))
+                    .rounded(px(frame_radius))
+                    .overflow_hidden()
+                    .opacity(ease)
+                    .when_some(self.java_client.clone(), |el, jc| el.child(jc))
+            } else {
+                div()
+                    .absolute()
+                    .left(px(frame_inset))
+                    .top(px(frame_inset - slide * 0.65))
+                    .right(px(frame_inset))
+                    .bottom(px(frame_inset))
+                    .rounded(px(frame_radius))
+                    .overflow_hidden()
+                    .opacity(ease)
+                    .when_some(self.mode_select.clone(), |el, ms| el.child(ms))
+            };
+
+            return div()
+                .size_full()
+                .relative()
+                .overflow_hidden()
+                .bg(color(ColorRole::SURFACE))
+                .child(veil)
+                .child(old_layer)
+                .child(new_layer)
                 .into_any_element();
         }
 

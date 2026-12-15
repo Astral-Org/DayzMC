@@ -167,6 +167,7 @@ impl Render for ModeSelectView {
             || (java_lift - if java_hovered { 1.0 } else { 0.0 }).abs() > 0.002
             || (p_raw - 1.0).abs() > 0.002;
         if settling || (self.has_mouse_moved && self.mouse_idle_secs < 3.05) {
+            window.request_animation_frame();
             cx.notify();
         }
 
