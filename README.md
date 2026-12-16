@@ -1,18 +1,34 @@
 <div align="center">
 
-<img width="640" alt="DayzMC Banner" src="https://github.com/user-attachments/assets/71d6f95c-753b-4325-8956-d0eb0f9d9999" />
+<img width="640" alt="DayzMC Banner" src="https://github.com" />
 
 # DayzMC
 
 **A modern, high-performance Rust and Java Minecraft Launcher crafted with Material You (Material UI 3) design.**
 
-[![GitHub Stars](https://shields.io)](https://github.com)
-[![GitHub Forks](https://shields.io)](https://github.com)
-[![GitHub Issues](https://shields.io)](https://github.com)
-[![License](https://shields.io)](https://github.com)
-[![Discord](https://shields.io)](https://discord.gg/VKNT9GPxPr)
+<p>
+  <a href="https://github.com">
+    <img src="https://shields.io" alt="GitHub Stars" />
+  </a>
+  <a href="https://github.com">
+    <img src="https://shields.io" alt="GitHub Forks" />
+  </a>
+  <a href="https://github.com">
+    <img src="https://shields.io" alt="GitHub Issues" />
+  </a>
+  <a href="https://github.com">
+    <img src="https://shields.io" alt="License" />
+  </a>
+  <a href="https://discord.gg">
+    <img src="https://shields.io" alt="Discord" />
+  </a>
+</p>
 
-[Report Bug](https://github.com) · [Request Feature](https://github.com) · [Join Community](https://discord.gg/VKNT9GPxPr)
+<p>
+  <a href="https://github.com">Report Bug</a> · 
+  <a href="https://github.com">Request Feature</a> · 
+  <a href="https://discord.gg">Join Community</a>
+</p>
 
 </div>
 
@@ -33,8 +49,8 @@ Have questions, want to share feedback, or looking to follow development updates
 
 <div align="center">
 
-<a href="https://discord.gg/VKNT9GPxPr">
-  <img src="https://shields.io" alt="Join DayzMC Discord" height="40" />
+<a href="https://discord.gg">
+  <img src="https://discord.com" alt="Join DayzMC Discord" />
 </a>
 
 </div>
@@ -98,4 +114,4 @@ If you enjoy using **DayzMC**, consider giving the repository a star to support 
 
 ## License
 
-Distributed under the **GNU General Public License v3.0**. See [`LICENSE`](https://github.com) for more information.
+Distributed under the **GNU General Public License v3.0**. See <a href="https://github.com">LICENSE</a> for more information.
