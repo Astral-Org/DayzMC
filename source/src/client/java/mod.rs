@@ -12,11 +12,17 @@
 use gpui_kit::prelude::*;
 use gpui_kit::StatefulInteractiveElement;
 use gpui_kit::*;
+use gpui_kit::component::button::Button;
+use gpui_kit::component::popover::Popover;
+use gpui_kit::DismissEvent;
+use gpui_kit::Anchor;
+use gpui_kit_material::prelude::*;
 use gpui_kit_material::shapes::{ShapeFrame, ShapeKind};
 use std::time::Instant;
 
 use crate::data;
 use crate::ui::components::m3_pill::{m3_pill, M3PillState, M3PillVariant};
+
 use crate::ui::root::RootView;
 
 // ─── M3 Expressive Dark Tonal Roles (Java Blue seed) ───────────────────────
@@ -337,6 +343,7 @@ fn ic_plus(size: f32, ink: Rgba) -> impl IntoElement {
         )
 }
 
+#[allow(dead_code)]
 fn ic_compass(size: f32, ink: Rgba) -> impl IntoElement {
     div()
         .w(px(size))
@@ -356,6 +363,7 @@ fn ic_compass(size: f32, ink: Rgba) -> impl IntoElement {
         )
 }
 
+#[allow(dead_code)]
 fn ic_layers(size: f32, ink: Rgba) -> impl IntoElement {
     div()
         .w(px(size))
@@ -382,6 +390,7 @@ fn ic_layers(size: f32, ink: Rgba) -> impl IntoElement {
         )
 }
 
+#[allow(dead_code)]
 fn ic_world(size: f32, ink: Rgba) -> impl IntoElement {
     div()
         .w(px(size))
@@ -412,6 +421,7 @@ fn ic_world(size: f32, ink: Rgba) -> impl IntoElement {
         )
 }
 
+#[allow(dead_code)]
 fn ic_library(size: f32, ink: Rgba) -> impl IntoElement {
     div()
         .w(px(size))
@@ -573,6 +583,9 @@ pub struct JavaClientView {
     active_user: Option<String>,
     selected_nav: usize,
     active_check: [bool; 3],
+    dropdown_open: bool,
+    dropdown_t: M3Motion,
+    dropdown_anchor_id: &'static str,
 
     // M3 Expressive springs
     entrance_hero: M3Motion,
@@ -615,6 +628,9 @@ impl JavaClientView {
             active_user,
             selected_nav: 0,
             active_check: [false, signed_in, false],
+            dropdown_open: false,
+            dropdown_t: M3Motion::spatial_fast(0.0, now),
+            dropdown_anchor_id: "java-create-dropdown-anchor",
 
             // Staggered entrance: spatial springs start at 0 -> 1 with overshoot.
             entrance_hero: M3Motion::spatial(0.0, now),
@@ -641,7 +657,7 @@ impl JavaClientView {
                 M3Motion::spatial_fast(0.0, now),
                 M3Motion::spatial_fast(0.0, now),
             ],
-            nav_indicator: M3Motion::spatial(0.0, now),
+            nav_indicator: M3Motion::new(0.0, now, SPATIAL_STIFF, 0.60),
             logo_morph: M3Motion::spatial(0.0, now),
             check_morph: [
                 M3Motion::spatial_fast(0.0, now),
@@ -693,6 +709,7 @@ impl JavaClientView {
             &mut self.hover_news_rust,
             &mut self.nav_indicator,
             &mut self.logo_morph,
+            &mut self.dropdown_t,
         ] {
             let _ = m.sample(now_ms);
             if m.unsettled {
@@ -960,62 +977,61 @@ impl JavaClientView {
     }
 
     fn render_rail(&mut self, now_ms: f64, cx: &mut Context<Self>) -> impl IntoElement {
-        let _fab_hover = self.hover_fab.sample(now_ms);
         let nav_pos = self.nav_indicator.sample(now_ms);
+        let item_pitch = 46.0 + 8.0; // height + gap between tabs
 
-        let nav_icons: [AnyElement; 5] = [
-            ic_play(17.0, rgba_hex(PRIMARY, 1.0)).into_any_element(),
-            ic_compass(19.0, rgba_hex(ON_SURFACE_VARIANT, 0.9)).into_any_element(),
-            ic_layers(19.0, rgba_hex(ON_SURFACE_VARIANT, 0.9)).into_any_element(),
-            ic_world(19.0, rgba_hex(ON_SURFACE_VARIANT, 0.9)).into_any_element(),
-            ic_library(19.0, rgba_hex(ON_SURFACE_VARIANT, 0.9)).into_any_element(),
-        ];
+        // Tab 0 is Home (play.png); Tabs 1..=4 are submenu icons
+        let tab_names = ["play", "compass", "shirt", "image", "server"];
+
+        // M3E active indicator morph: elongated pill centred on the active slot.
+        let clamped = nav_pos.clamp(0.0, 4.0);
+        let overshoot = (nav_pos - clamped).abs();
+        let pill_w = 52.0 + 4.0 * overshoot.min(0.5);
+        let pill_h = 50.0 + 3.0 * overshoot.min(0.5);
+        let pill_top = 14.0 + clamped * item_pitch + (46.0 - pill_h) * 0.5;
+        let pill_left = (74.0 - pill_w) * 0.5;
 
         let mut rail = div()
-            .w(px(76.0))
+            .w(px(74.0))
             .h_full()
+            .relative()
             .flex()
             .flex_col()
             .items_center()
-            .py(px(16.0))
-            .gap(px(10.0))
-            // Frosted glass rail
-            .bg(rgba_hex(SURFACE_CONTAINER_LOW, 0.78))
+            .py(px(14.0))
+            .gap(px(8.0))
+            .bg(rgba_hex(SURFACE_CONTAINER_LOW, 0.80))
             .border_r_1()
             .border_color(rgba_hex(0xFFFFFF, 0.05));
 
-        // M3 Expressive FAB — crisp circle pill with pointer light circle
+        // Shared M3E morphing pill indicator
         rail = rail.child(
-            div().mb(px(8.0)).child(m3_pill(
-                "java-pill-fab",
-                &mut self.pill_fab,
-                |v: &mut JavaClientView| &mut v.pill_fab,
-                M3PillVariant::Filled {
-                    bg: PRIMARY,
-                    fg: ON_PRIMARY,
-                },
-                Some(56.0),
-                56.0,
-                now_ms,
-                ic_play(20.0, rgba_hex(ON_PRIMARY, 1.0)),
-                |_, _window, _cx| {
-                    tracing::info!("Rail play FAB clicked");
-                },
-                cx,
-            )),
+            div()
+                .absolute()
+                .top(px(pill_top))
+                .left(px(pill_left))
+                .w(px(pill_w))
+                .h(px(pill_h))
+                .rounded_full()
+                .bg(rgba_hex(PRIMARY_CONTAINER, 0.96))
+                .border_1()
+                .border_color(rgba_hex(PRIMARY, 0.22)),
         );
 
-        // Active M3 Expressive pill indicator + 5 rail items
-        for (i, icon) in nav_icons.into_iter().enumerate() {
+        for (i, name) in tab_names.iter().enumerate() {
             let _ = self.hover_nav[i].sample(now_ms);
             let active = self.selected_nav == i;
-            let dist = (nav_pos - i as f32).abs();
-            let proximity = (1.0 - dist).clamp(0.0, 1.0);
+            let h_hover = self.hover_nav[i].value.clamp(0.0, 1.0);
+
+            // M3E spatial icon pop: active tab scales 1.0 -> 1.12
+            let icon_scale = if active { 1.12 } else { 1.0 };
+            let icon_size = 21.0 * icon_scale;
 
             let item = div()
                 .relative()
-                .w(px(54.0))
+                .w(px(46.0))
                 .h(px(46.0))
+                .rounded_full()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1035,52 +1051,53 @@ impl JavaClientView {
                         cx.notify();
                     }),
                 )
-                // Morphing pill indicator behind active item
-                .when(proximity > 0.01 || active, |el| {
+                // Soft hover wash on non-active tabs only
+                .when(h_hover > 0.01 && !active, |el| {
                     el.child(
                         div()
                             .absolute()
                             .inset_0()
                             .rounded_full()
-                            .bg(rgba_hex(
-                                if active {
-                                    PRIMARY_CONTAINER
-                                } else {
-                                    SURFACE_CONTAINER_HIGH
-                                },
-                                if active { 0.95 } else { 0.45 * proximity },
-                            )),
+                            .bg(rgba_hex(SURFACE_CONTAINER_HIGH, 0.55 * h_hover)),
                     )
                 })
-                .child(if active {
-                    ic_play(17.0, rgba_hex(PRIMARY, 1.0)).into_any_element()
-                } else {
-                    icon
-                });
+                .child(
+                    div()
+                        .w(px(icon_size))
+                        .h(px(icon_size))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(crate::assets::submenu_icon(name, icon_size)),
+                );
 
             rail = rail.child(item);
         }
 
+        // Divider + Plus button (plus.png)
         rail = rail
             .child(
                 div()
-                    .w(px(24.0))
-                    .h(px(2.0))
-                    .rounded_full()
-                    .bg(rgba_hex(SURFACE_CONTAINER_HIGH, 0.85))
-                    .my(px(4.0)),
+                    .w(px(26.0))
+                    .h(px(1.0))
+                    .bg(rgba_hex(0xFFFFFF, 0.08))
+                    .my(px(6.0)),
             )
             .child(
                 div()
                     .w(px(42.0))
                     .h(px(42.0))
                     .rounded_full()
-                    .bg(rgba_hex(SURFACE_CONTAINER_HIGH, 0.85))
+                    .bg(rgba_hex(SURFACE_CONTAINER_HIGH, 0.90))
                     .flex()
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .child(ic_plus(18.0, rgba_hex(ON_SURFACE, 0.9))),
+                    .id("java-nav-plus")
+                    .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, _cx| {
+                        tracing::info!("Rail plus clicked");
+                    }))
+                    .child(crate::assets::submenu_icon("plus", 19.0)),
             )
             .child(div().flex_1())
             .child(
@@ -1204,62 +1221,83 @@ impl JavaClientView {
                                 div()
                                     .mt(px(26.0 + action_y))
                                     .opacity(0.35 + 0.65 * p_action.clamp(0.0, 1.0))
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(10.0))
-                                    .child(m3_pill(
-                                        "java-pill-create",
-                                        &mut self.pill_create,
-                                        |v: &mut JavaClientView| &mut v.pill_create,
-                                        M3PillVariant::Filled {
-                                            bg: PRIMARY,
-                                            fg: ON_PRIMARY,
-                                        },
-                                        None,
-                                        50.0,
-                                        now_ms,
+                                    // M3 Expressive Split Button with Popover dropdown
+                                    .child(
                                         div()
                                             .flex()
                                             .flex_row()
                                             .items_center()
-                                            .gap(px(9.0))
-                                            .child(ic_plus(
-                                                16.0,
-                                                rgba_hex(ON_PRIMARY, 1.0),
-                                            ))
+                                            .gap(px(2.0))
+                                            .child(
+                                                MenuPopup::new(
+                                                    "java-create-menu",
+                                                    div()
+                                                        .id("java-pill-create-drop")
+                                                        .w(px(52.0))
+                                                        .h(px(50.0))
+                                                        .rounded_full()
+                                                        .bg(rgba_hex(PRIMARY, 1.0))
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .cursor_pointer()
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(16.0))
+                                                                .text_color(rgba_hex(ON_PRIMARY, 1.0))
+                                                                .child("⌄"),
+                                                        ),
+                                                    MaterialMenu::new("java-create-menu-items")
+                                                        .items([MaterialMenuItem::new("Skip").on_click(
+                                                            |_, _, _| {
+                                                                tracing::info!("Create menu: Skip clicked");
+                                                            },
+                                                        )])
+                                                        .density(MenuDensity::Dense),
+                                                )
+                                                .open(self.dropdown_open)
+                                                .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                                                    this.dropdown_open = *open;
+                                                    cx.notify();
+                                                })),
+                                            )
                                             .child(
                                                 div()
-                                                    .text_size(px(14.5))
-                                                    .text_color(rgba_hex(ON_PRIMARY, 1.0))
-                                                    .child("Create an instance"),
+                                                    .id("java-pill-create")
+                                                    .h(px(50.0))
+                                                    .px(px(22.0))
+                                                    .rounded_full()
+                                                    .bg(rgba_hex(PRIMARY, 1.0))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.bg(rgba_hex(PRIMARY, 0.85)))
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        cx.listener(|_, _, _, _cx| {
+                                                            tracing::info!("Create an instance clicked");
+                                                        }),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_row()
+                                                            .items_center()
+                                                            .gap(px(9.0))
+                                                            .child(ic_plus(16.0, rgba_hex(ON_PRIMARY, 1.0)))
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(14.5))
+                                                                    .text_color(rgba_hex(ON_PRIMARY, 1.0))
+                                                                    .child("Create an instance"),
+                                                            ),
+                                                    ),
                                             ),
-                                        |_, _window, _cx| {
-                                            tracing::info!("Create an instance clicked");
-                                        },
-                                        cx,
-                                    ))
-                                    .child(m3_pill(
-                                        "java-pill-create-drop",
-                                        &mut self.pill_create_drop,
-                                        |v: &mut JavaClientView| &mut v.pill_create_drop,
-                                        M3PillVariant::Filled {
-                                            bg: PRIMARY,
-                                            fg: ON_PRIMARY,
-                                        },
-                                        Some(50.0),
-                                        50.0,
-                                        now_ms,
-                                        div()
-                                            .text_size(px(16.0))
-                                            .text_color(rgba_hex(ON_PRIMARY, 1.0))
-                                            .child("⌄"),
-                                        |_, _window, _cx| {
-                                            tracing::info!("Instance selector dropdown clicked");
-                                        },
-                                        cx,
-                                    )),
+                                    ),
                             )
+                            // Dropdown menu is rendered as a floating Popover overlay
+                            // at the end of render_center, not inline here.
                             // Shortcut hint
                             .child(
                                 div()
@@ -1344,6 +1382,7 @@ impl JavaClientView {
                             )),
                     ),
             )
+            // Dropdown menu is rendered via Popover (see split_pill trigger)
     }
 
     fn render_right_panel(
