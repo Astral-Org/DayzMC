@@ -12,18 +12,16 @@
 use gpui_kit::prelude::*;
 use gpui_kit::StatefulInteractiveElement;
 use gpui_kit::*;
-use gpui_kit::component::button::Button;
-use gpui_kit::component::popover::Popover;
-use gpui_kit::DismissEvent;
-use gpui_kit::Anchor;
 use gpui_kit_material::prelude::*;
 use gpui_kit_material::shapes::{ShapeFrame, ShapeKind};
 use std::time::Instant;
 
-use crate::data;
 use crate::ui::components::m3_pill::{m3_pill, M3PillState, M3PillVariant};
 
 use crate::ui::root::RootView;
+
+mod dialogs;
+use dialogs::JavaDialogs;
 
 // ─── M3 Expressive Dark Tonal Roles (Java Blue seed) ───────────────────────
 
@@ -579,32 +577,24 @@ fn ic_download(size: f32, ink: Rgba) -> impl IntoElement {
 pub struct JavaClientView {
     parent: WeakEntity<RootView>,
     start_time: Instant,
-    signed_in: bool,
-    active_user: Option<String>,
     selected_nav: usize,
-    active_check: [bool; 3],
     dropdown_open: bool,
     dropdown_t: M3Motion,
-    dropdown_anchor_id: &'static str,
+    dialogs: JavaDialogs,
 
     // M3 Expressive springs
     entrance_hero: M3Motion,
     entrance_action: M3Motion,
     entrance_bottom: M3Motion,
-    entrance_right: M3Motion,
 
     hover_create: M3Motion,
     hover_create_drop: M3Motion,
     hover_import: M3Motion,
     hover_move_rust: M3Motion,
     hover_fab: M3Motion,
-    hover_news_java: M3Motion,
-    hover_news_rust: M3Motion,
-    hover_check: [M3Motion; 3],
     hover_nav: [M3Motion; 5],
     nav_indicator: M3Motion,
     logo_morph: M3Motion,
-    check_morph: [M3Motion; 3],
 
     pill_create: M3PillState,
     pill_create_drop: M3PillState,
@@ -615,41 +605,26 @@ pub struct JavaClientView {
 
 impl JavaClientView {
     pub fn new(parent: WeakEntity<RootView>, _cx: &mut Context<Self>) -> Self {
-        let active_user = data::StoredSessionFile::load_or_init()
-            .ok()
-            .and_then(|f| f.active_username());
-        let signed_in = active_user.is_some();
         let now = 0.0;
 
         Self {
             parent,
             start_time: Instant::now(),
-            signed_in,
-            active_user,
             selected_nav: 0,
-            active_check: [false, signed_in, false],
             dropdown_open: false,
             dropdown_t: M3Motion::spatial_fast(0.0, now),
-            dropdown_anchor_id: "java-create-dropdown-anchor",
+            dialogs: JavaDialogs::new(now),
 
             // Staggered entrance: spatial springs start at 0 -> 1 with overshoot.
             entrance_hero: M3Motion::spatial(0.0, now),
             entrance_action: M3Motion::spatial(0.0, now),
             entrance_bottom: M3Motion::spatial(0.0, now),
-            entrance_right: M3Motion::spatial(0.0, now),
 
             hover_create: M3Motion::spatial_fast(0.0, now),
             hover_create_drop: M3Motion::spatial_fast(0.0, now),
             hover_import: M3Motion::spatial_fast(0.0, now),
             hover_move_rust: M3Motion::spatial_fast(0.0, now),
             hover_fab: M3Motion::spatial_fast(0.0, now),
-            hover_news_java: M3Motion::spatial(0.0, now),
-            hover_news_rust: M3Motion::spatial(0.0, now),
-            hover_check: [
-                M3Motion::spatial_fast(0.0, now),
-                M3Motion::spatial_fast(0.0, now),
-                M3Motion::spatial_fast(0.0, now),
-            ],
             hover_nav: [
                 M3Motion::spatial_fast(0.0, now),
                 M3Motion::spatial_fast(0.0, now),
@@ -659,11 +634,6 @@ impl JavaClientView {
             ],
             nav_indicator: M3Motion::new(0.0, now, SPATIAL_STIFF, 0.60),
             logo_morph: M3Motion::spatial(0.0, now),
-            check_morph: [
-                M3Motion::spatial_fast(0.0, now),
-                M3Motion::spatial_fast(if signed_in { 1.0 } else { 0.0 }, now),
-                M3Motion::spatial_fast(0.0, now),
-            ],
             pill_create: M3PillState::new(now),
             pill_create_drop: M3PillState::new(now),
             pill_import: M3PillState::new(now),
@@ -688,9 +658,6 @@ impl JavaClientView {
         if now_ms > 50.0 {
             self.entrance_action.set_target(1.0, now_ms - 50.0);
         }
-        if now_ms > 80.0 {
-            self.entrance_right.set_target(1.0, now_ms - 80.0);
-        }
         if now_ms > 100.0 {
             self.entrance_bottom.set_target(1.0, now_ms - 100.0);
         }
@@ -699,14 +666,11 @@ impl JavaClientView {
             &mut self.entrance_hero,
             &mut self.entrance_action,
             &mut self.entrance_bottom,
-            &mut self.entrance_right,
             &mut self.hover_create,
             &mut self.hover_create_drop,
             &mut self.hover_import,
             &mut self.hover_move_rust,
             &mut self.hover_fab,
-            &mut self.hover_news_java,
-            &mut self.hover_news_rust,
             &mut self.nav_indicator,
             &mut self.logo_morph,
             &mut self.dropdown_t,
@@ -716,12 +680,8 @@ impl JavaClientView {
                 animating = true;
             }
         }
-        for i in 0..3 {
-            let _ = self.hover_check[i].sample(now_ms);
-            let _ = self.check_morph[i].sample(now_ms);
-            if self.hover_check[i].unsettled || self.check_morph[i].unsettled {
-                animating = true;
-            }
+        if self.tick_dialogs(now_ms) {
+            animating = true;
         }
         for i in 0..5 {
             let _ = self.hover_nav[i].sample(now_ms);
@@ -1094,9 +1054,13 @@ impl JavaClientView {
                     .justify_center()
                     .cursor_pointer()
                     .id("java-nav-plus")
-                    .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, _cx| {
-                        tracing::info!("Rail plus clicked");
-                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            tracing::info!("Rail plus clicked");
+                            this.open_create_dialog(cx);
+                        }),
+                    )
                     .child(crate::assets::submenu_icon("plus", 19.0)),
             )
             .child(div().flex_1())
@@ -1126,7 +1090,10 @@ impl JavaClientView {
         rail
     }
 
-    fn render_center(&mut self, now_ms: f64, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_center(&mut self, now_ms: f64, cx: &mut Context<Self>) -> AnyElement {
+        if self.selected_nav != 0 {
+            return self.render_discover(now_ms, cx);
+        }
         let p_hero = self.entrance_hero.sample(now_ms);
         let p_action = self.entrance_action.sample(now_ms);
         let p_bottom = self.entrance_bottom.sample(now_ms);
@@ -1216,84 +1183,93 @@ impl JavaClientView {
                                     ),
                             )
                             // Split Expressive Pill Button (+50ms stagger)
-                            // Main action pill on left + separate selector pill on right (Caelestia reversed)
+                            // Selector pill on the left, main action pill on the right —
+                            // matching the compact Caelestia split-button capsule.
                             .child(
                                 div()
-                                    .mt(px(26.0 + action_y))
+                                    .mt(px(24.0 + action_y))
                                     .opacity(0.35 + 0.65 * p_action.clamp(0.0, 1.0))
-                                    // M3 Expressive Split Button with Popover dropdown
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(2.0))
                                     .child(
-                                        div()
-                                            .flex()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap(px(2.0))
+                                        MenuPopup::new(
+                                            "java-create-menu",
+                                            material_button(
+                                                "java-pill-create-drop",
+                                                ButtonVariant::Filled,
+                                            )
+                                            .w(px(52.0))
+                                            .h(px(50.0))
+                                            .bg(rgba_hex(PRIMARY, 1.0))
+                                            .text_color(rgba_hex(ON_PRIMARY, 1.0))
                                             .child(
-                                                MenuPopup::new(
-                                                    "java-create-menu",
+                                                div()
+                                                    .text_size(px(15.0))
+                                                    .text_color(rgba_hex(ON_PRIMARY, 1.0))
+                                                    .child("⌄"),
+                                            ),
+                                            MaterialMenu::new("java-create-menu-items")
+                                                .items([MaterialMenuItem::new("Skip").on_click(
+                                                    |_, _, _| {
+                                                        tracing::info!(
+                                                            "Create menu: Skip clicked"
+                                                        );
+                                                    },
+                                                )])
+                                                .density(MenuDensity::Dense),
+                                        )
+                                        .open(self.dropdown_open)
+                                        .on_open_change(cx.listener(
+                                            |this, open: &bool, _, cx| {
+                                                this.dropdown_open = *open;
+                                                cx.notify();
+                                            },
+                                        )),
+                                    )
+                                    .child(
+                                        material_button(
+                                            "java-pill-create",
+                                            ButtonVariant::Filled,
+                                        )
+                                        .h(px(50.0))
+                                        .bg(rgba_hex(PRIMARY, 1.0))
+                                        .text_color(rgba_hex(ON_PRIMARY, 1.0))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap(px(10.0))
+                                                // Rounded-square icon tile (Caelestia style)
+                                                .child(
                                                     div()
-                                                        .id("java-pill-create-drop")
-                                                        .w(px(52.0))
-                                                        .h(px(50.0))
-                                                        .rounded_full()
-                                                        .bg(rgba_hex(PRIMARY, 1.0))
+                                                        .w(px(26.0))
+                                                        .h(px(26.0))
+                                                        .rounded(px(7.0))
+                                                        .bg(rgba_hex(ON_PRIMARY, 1.0))
                                                         .flex()
                                                         .items_center()
                                                         .justify_center()
-                                                        .cursor_pointer()
-                                                        .child(
-                                                            div()
-                                                                .text_size(px(16.0))
-                                                                .text_color(rgba_hex(ON_PRIMARY, 1.0))
-                                                                .child("⌄"),
-                                                        ),
-                                                    MaterialMenu::new("java-create-menu-items")
-                                                        .items([MaterialMenuItem::new("Skip").on_click(
-                                                            |_, _, _| {
-                                                                tracing::info!("Create menu: Skip clicked");
-                                                            },
-                                                        )])
-                                                        .density(MenuDensity::Dense),
+                                                        .child(ic_plus(
+                                                            14.0,
+                                                            rgba_hex(PRIMARY, 1.0),
+                                                        )),
                                                 )
-                                                .open(self.dropdown_open)
-                                                .on_open_change(cx.listener(|this, open: &bool, _, cx| {
-                                                    this.dropdown_open = *open;
-                                                    cx.notify();
-                                                })),
-                                            )
-                                            .child(
-                                                div()
-                                                    .id("java-pill-create")
-                                                    .h(px(50.0))
-                                                    .px(px(22.0))
-                                                    .rounded_full()
-                                                    .bg(rgba_hex(PRIMARY, 1.0))
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .cursor_pointer()
-                                                    .hover(|s| s.bg(rgba_hex(PRIMARY, 0.85)))
-                                                    .on_mouse_down(
-                                                        MouseButton::Left,
-                                                        cx.listener(|_, _, _, _cx| {
-                                                            tracing::info!("Create an instance clicked");
-                                                        }),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .flex()
-                                                            .flex_row()
-                                                            .items_center()
-                                                            .gap(px(9.0))
-                                                            .child(ic_plus(16.0, rgba_hex(ON_PRIMARY, 1.0)))
-                                                            .child(
-                                                                div()
-                                                                    .text_size(px(14.5))
-                                                                    .text_color(rgba_hex(ON_PRIMARY, 1.0))
-                                                                    .child("Create an instance"),
-                                                            ),
-                                                    ),
-                                            ),
+                                                .child(
+                                                    div()
+                                                        .text_size(px(15.5))
+                                                        .text_color(rgba_hex(
+                                                            ON_PRIMARY, 1.0,
+                                                        ))
+                                                        .child("Create an instance"),
+                                                ),
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            tracing::info!("Create an instance clicked");
+                                            this.open_create_dialog(cx);
+                                        })),
                                     ),
                             )
                             // Dropdown menu is rendered as a floating Popover overlay
@@ -1375,384 +1351,128 @@ impl JavaClientView {
                                             .text_color(rgba_hex(ON_SURFACE, 0.95))
                                             .child("Import from launcher"),
                                     ),
-                                |_, _window, _cx| {
+                                |this, _window, cx| {
                                     tracing::info!("Import from launcher clicked");
+                                    this.open_import_dialog(cx);
                                 },
                                 cx,
                             )),
                     ),
             )
-            // Dropdown menu is rendered via Popover (see split_pill trigger)
+            .into_any_element()
     }
 
-    fn render_right_panel(
-        &mut self,
-        now_ms: f64,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let p_right = self.entrance_right.sample(now_ms).clamp(0.0, 1.0);
-        let h_java = self.hover_news_java.sample(now_ms);
-        let h_rust = self.hover_news_rust.sample(now_ms);
+    fn render_discover(&mut self, now_ms: f64, cx: &mut Context<Self>) -> AnyElement {
+        let clock = (now_ms / 1000.0) as f32;
+        let p = self.entrance_hero.sample(now_ms).clamp(0.0, 1.0);
+        let title = match self.selected_nav {
+            1 => "Discover",
+            2 => "Skins",
+            3 => "Gallery",
+            _ => "Servers",
+        };
+        let subtitle = match self.selected_nav {
+            1 => "Search mods, modpacks, and more...",
+            2 => "Manage your skin and cape.",
+            3 => "Screenshots and clips from your instances.",
+            _ => "Saved multiplayer servers.",
+        };
 
-        let mut panel = div()
-            .w(px(304.0))
-            .h_full()
-            .flex()
-            .flex_col()
-            .p(px(16.0))
-            .gap(px(16.0))
-            // Frosted glass right column
-            .bg(rgba_hex(SURFACE_CONTAINER_LOW, 0.74))
-            .border_l_1()
-            .border_color(rgba_hex(0xFFFFFF, 0.055))
-            .overflow_hidden()
-            .opacity(0.35 + 0.65 * p_right);
-
-        // Getting started tonal card (no borders!)
-        let mut checklist = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .p(px(12.0))
-            .gap(px(9.0));
-
-        let labels = [
-            "Create first instance",
-            "Sign in to Minecraft",
-            "Sign in to DayzMC",
-        ];
-
-        for i in 0..3 {
-            let checked = self.active_check[i];
-            let h = self.hover_check[i].sample(now_ms);
-            let morph = self.check_morph[i].sample(now_ms).clamp(0.0, 1.0);
-
-            let row = div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(12.0))
-                .px(px(14.0))
-                .py(px(12.5))
-                .rounded(px(18.0))
-                .bg(rgba_hex(
-                    if h > 0.5 {
-                        SURFACE_CONTAINER_HIGHEST
-                    } else {
-                        SURFACE_CONTAINER_HIGH
-                    },
-                    0.92,
-                ))
-                .cursor_pointer()
-                .id(SharedString::from(format!("java-check-{}", i)))
-                .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
-                    let now = this.start_time.elapsed().as_secs_f64() * 1000.0;
-                    this.hover_check[i].set_target(if *hovered { 1.0 } else { 0.0 }, now);
-                    cx.notify();
-                }))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        let now = this.start_time.elapsed().as_secs_f64() * 1000.0;
-                        this.active_check[i] = !this.active_check[i];
-                        let target = if this.active_check[i] { 1.0 } else { 0.0 };
-                        this.check_morph[i].set_target(target, now);
-                        cx.notify();
-                    }),
-                )
-                .child(
-                    div()
-                        .relative()
-                        .w(px(24.0))
-                        .h(px(24.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(paint_morph_shape(
-                            ShapeKind::Cookie4Sided,
-                            ShapeKind::Circle,
-                            morph,
-                            24.0,
-                            20.0 * morph,
-                            rgba_hex(
-                                if checked { PRIMARY } else { OUTLINE_VARIANT },
-                                if checked { 1.0 } else { 0.55 },
-                            ),
-                        ))
-                        .when(checked, |el| {
-                            el.child(
+        let mut cards = div().flex().flex_row().gap(px(14.0));
+        for (i, label) in ["Modpacks", "Mods", "Resource packs"].iter().enumerate() {
+            let accent = match i {
+                0 => PRIMARY,
+                1 => TERTIARY,
+                _ => 0x9EE7C4,
+            };
+            cards = cards.child(
+                div()
+                    .flex_1()
+                    .h(px(132.0))
+                    .rounded(px(24.0))
+                    .bg(rgba_hex(SURFACE_CONTAINER, 0.86))
+                    .border_1()
+                    .border_color(rgba_hex(0xFFFFFF, 0.06))
+                    .p(px(16.0))
+                    .flex()
+                    .flex_col()
+                    .justify_between()
+                    .child(
+                        div()
+                            .w(px(40.0))
+                            .h(px(40.0))
+                            .rounded(px(14.0))
+                            .bg(rgba_hex(accent, 0.16))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
                                 div()
-                                    .text_size(px(12.0))
-                                    .text_color(rgba_hex(ON_PRIMARY, 1.0))
-                                    .child("✓"),
-                            )
-                        }),
-                )
-                .child(
-                    div()
-                        .text_size(px(13.5))
-                        .text_color(rgba_hex(
-                            if checked { OUTLINE } else { ON_SURFACE },
-                            0.95,
-                        ))
-                        .child(labels[i]),
-                );
-
-            checklist = checklist.child(row);
+                                    .w(px(16.0))
+                                    .h(px(16.0))
+                                    .rounded(px(5.0))
+                                    .bg(rgba_hex(accent, 0.95)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(15.0))
+                            .text_color(rgba_hex(ON_SURFACE, 0.95))
+                            .child(*label),
+                    ),
+            );
         }
 
-        panel = panel.child(
-            div()
-                .w_full()
-                .rounded(px(26.0))
-                .bg(rgba_hex(SURFACE_CONTAINER, 0.94))
-                .overflow_hidden()
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .px(px(18.0))
-                        .py(px(15.0))
-                        .child(
-                            div()
-                                .text_size(px(14.5))
-                                .text_color(rgba_hex(ON_SURFACE, 0.98))
-                                .child("Getting started"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(rgba_hex(ON_SURFACE_VARIANT, 0.9))
-                                .child("⌃"),
-                        ),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(1.0))
-                        .bg(rgba_hex(0xFFFFFF, 0.06)),
-                )
-                .child(checklist)
-                .when_some(self.active_user.clone(), |el, name| {
-                    el.child(
+        div()
+            .flex_1()
+            .h_full()
+            .relative()
+            .overflow_hidden()
+            .bg(rgba_hex(SURFACE, 0.65))
+            .child(ambient_frost_backdrop(clock))
+            .child(
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .px(px(34.0))
+                    .py(px(40.0))
+                    .gap(px(18.0))
+                    .child(
                         div()
-                            .px(px(16.0))
-                            .pb(px(12.0))
-                            .text_size(px(11.5))
-                            .text_color(rgba_hex(PRIMARY, 0.9))
-                            .child(format!("Active session: {}", name)),
+                            .text_size(px(32.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgba_hex(ON_SURFACE, 1.0))
+                            .child(title.to_string()),
                     )
-                }),
-        );
-
-        // News section — M3 Expressive Placeholders ONLY, NO ADS
-        panel = panel.child(
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .px(px(6.0))
-                        .child(
-                            div()
-                                .text_size(px(14.0))
-                                .text_color(rgba_hex(ON_SURFACE_VARIANT, 0.95))
-                                .child("News"),
-                        )
-                        .child(
-                            div()
-                                .px(px(10.0))
-                                .py(px(3.5))
-                                .rounded_full()
-                                .bg(rgba_hex(TERTIARY_CONTAINER, 0.90))
-                                .child(
-                                    div()
-                                        .text_size(px(10.5))
-                                        .text_color(rgba_hex(ON_TERTIARY_CONTAINER, 1.0))
-                                        .child("Placeholder"),
-                                ),
-                        ),
-                )
-                // JAVA placeholder card
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(132.0))
-                        .rounded(px(28.0))
-                        .overflow_hidden()
-                        .relative()
-                        .bg(rgba_hex(
-                            if h_java > 0.5 {
-                                SURFACE_CONTAINER_HIGH
-                            } else {
-                                SURFACE_CONTAINER
-                            },
-                            0.96,
-                        ))
-                        .cursor_pointer()
-                        .id("java-news-java")
-                        .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
-                            let now = this.start_time.elapsed().as_secs_f64() * 1000.0;
-                            this.hover_news_java
-                                .set_target(if *hovered { 1.0 } else { 0.0 }, now);
-                            cx.notify();
-                        }))
-                        // Clean M3 Expressive concentric circle artwork (no ads)
-                        .child(
-                            div()
-                                .absolute()
-                                .right(px(-8.0))
-                                .top(px(-10.0))
-                                .w(px(132.0 + 8.0 * h_java))
-                                .h(px(132.0 + 8.0 * h_java))
-                                .rounded_full()
-                                .bg(rgba_hex(PRIMARY_CONTAINER, 0.85)),
-                        )
-                        .child(
-                            div()
-                                .absolute()
-                                .right(px(16.0))
-                                .top(px(16.0))
-                                .w(px(56.0 + 8.0 * h_java))
-                                .h(px(56.0 + 8.0 * h_java))
-                                .rounded_full()
-                                .bg(rgba_hex(PRIMARY, 0.42)),
-                        )
-                        .child(
-                            div()
-                                .absolute()
-                                .left(px(16.0))
-                                .top(px(16.0))
-                                .px(px(10.0))
-                                .py(px(4.0))
-                                .rounded_full()
-                                .bg(rgba_hex(PRIMARY, 0.22))
-                                .child(
-                                    div()
-                                        .text_size(px(10.5))
-                                        .text_color(rgba_hex(PRIMARY, 1.0))
-                                        .child("JAVA"),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .absolute()
-                                .left(px(16.0))
-                                .right(px(16.0))
-                                .bottom(px(16.0))
-                                .flex()
-                                .flex_col()
-                                .gap(px(4.0))
-                                .child(
-                                    div()
-                                        .text_size(px(14.5))
-                                        .text_color(rgba_hex(ON_SURFACE, 0.98))
-                                        .child("Java Engine ready — placeholder"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .text_color(rgba_hex(ON_SURFACE_VARIANT, 0.85))
-                                        .child("Placeholder · No ads"),
-                                ),
-                        ),
-                )
-                // RUST placeholder card (warm tertiary/rust tonal container)
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(132.0))
-                        .rounded(px(28.0))
-                        .overflow_hidden()
-                        .relative()
-                        .bg(rgba_hex(
-                            if h_rust > 0.5 {
-                                0x4A2522
-                            } else {
-                                RUST_CONTAINER
-                            },
-                            0.96,
-                        ))
-                        .cursor_pointer()
-                        .id("java-news-rust")
-                        .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
-                            let now = this.start_time.elapsed().as_secs_f64() * 1000.0;
-                            this.hover_news_rust
-                                .set_target(if *hovered { 1.0 } else { 0.0 }, now);
-                            cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .absolute()
-                                .right(px(-8.0))
-                                .top(px(-10.0))
-                                .w(px(132.0 + 8.0 * h_rust))
-                                .h(px(132.0 + 8.0 * h_rust))
-                                .rounded_full()
-                                .bg(rgba_hex(0x7A3832, 0.85)),
-                        )
-                        .child(
-                            div()
-                                .absolute()
-                                .right(px(16.0))
-                                .top(px(16.0))
-                                .w(px(56.0 + 8.0 * h_rust))
-                                .h(px(56.0 + 8.0 * h_rust))
-                                .rounded_full()
-                                .bg(rgba_hex(RUST_ACCENT, 0.42)),
-                        )
-                        .child(
-                            div()
-                                .absolute()
-                                .left(px(16.0))
-                                .top(px(16.0))
-                                .px(px(10.0))
-                                .py(px(4.0))
-                                .rounded_full()
-                                .bg(rgba_hex(RUST_ACCENT, 0.22))
-                                .child(
-                                    div()
-                                        .text_size(px(10.5))
-                                        .text_color(rgba_hex(RUST_ACCENT, 1.0))
-                                        .child("RUST"),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .absolute()
-                                .left(px(16.0))
-                                .right(px(16.0))
-                                .bottom(px(16.0))
-                                .flex()
-                                .flex_col()
-                                .gap(px(4.0))
-                                .child(
-                                    div()
-                                        .text_size(px(14.5))
-                                        .text_color(rgba_hex(ON_RUST_CONTAINER, 0.98))
-                                        .child("Rust Engine — placeholder"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .text_color(rgba_hex(ON_RUST_CONTAINER, 0.78))
-                                        .child("Placeholder · No ads"),
-                                ),
-                        ),
-                ),
-        );
-
-        panel
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(48.0))
+                            .px(px(16.0))
+                            .rounded_full()
+                            .bg(rgba_hex(SURFACE_CONTAINER_HIGH, 0.85))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .text_size(px(15.0))
+                                    .text_color(rgba_hex(OUTLINE, 0.95))
+                                    .child(subtitle.to_string()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .mt(px(8.0))
+                            .opacity(0.35 + 0.65 * p)
+                            .child(cards),
+                    ),
+            )
+            .into_any_element()
     }
+
 }
 
 impl Render for JavaClientView {
@@ -1767,9 +1487,9 @@ impl Render for JavaClientView {
         let topbar = self.render_topbar(now_ms, cx);
         let rail = self.render_rail(now_ms, cx);
         let center = self.render_center(now_ms, cx);
-        let right = self.render_right_panel(now_ms, cx);
+        let overlay = self.render_dialog_overlay(now_ms, window, cx);
 
-        div()
+        let mut root = div()
             .size_full()
             .relative()
             .overflow_hidden()
@@ -1786,9 +1506,12 @@ impl Render for JavaClientView {
                             .flex()
                             .flex_row()
                             .child(rail)
-                            .child(center)
-                            .child(right),
+                            .child(center),
                     ),
-            )
+            );
+        if let Some(overlay) = overlay {
+            root = root.child(overlay);
+        }
+        root
     }
 }

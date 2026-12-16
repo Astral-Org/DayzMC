@@ -127,5 +127,15 @@ fn main() -> Result<()> {
         }
     }
 
+    // Ensure launcher/{java,rust}/instances and shared assets layout.
+    match launcher::config::ensure_layout() {
+        Ok(()) => {
+            if let Ok(dir) = launcher::config::launcher_root() {
+                tracing::info!("Launcher folder ready: {}", dir.display());
+            }
+        }
+        Err(e) => tracing::error!("Launcher layout init failed: {e}"),
+    }
+
     app::run()
 }
