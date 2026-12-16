@@ -1,82 +1,68 @@
-//! Java Engine client — Material 3 Expressive + Caelestia-inspired frosted glass.
+//! Java Engine client — a pure Material 3 Expressive surface built from
+//! `gpui-kit-material` components and theme roles.
 //!
-//! Key M3 Expressive rules followed:
-//! - No 1px card outlines; hierarchy comes from the tonal surfaceContainer ladder.
-//! - Spatial springs (stiffness 800/380, damping 0.6/0.8) overshoot & bounce.
-//! - Effects springs (stiffness 1600, damping 1.0) for opacity/color, no overshoot.
-//! - Shape morphing via ShapeFrame::morph between MaterialShapes (Cookie, SoftBurst, Flower, Heart, Bun).
-//! - Frosted glass is simulated with translucent tonal surfaces + low-alpha concentric
-//!   M3E shapes (no unsupported backdrop-blur API forced).
-//! - News cards are pure M3 Expressive placeholders — NO ADS.
+//! Everything here uses the Material 3 color roles (`ColorRole::*`), type
+//! scale, Material Symbols, and the kit's own animated components:
+//! `TopAppBar`, `NavigationRail`, `MaterialCard`, `SplitButton`, `MaterialButton`,
+//! `SearchField`, `FilterChip`, `MenuPopup`, and `MaterialDialog` (in `dialogs`).
+//! No hand-painted chrome, no custom palette, no 1px card outlines.
 
+use gpui_kit::component::input::InputState;
 use gpui_kit::prelude::*;
-use gpui_kit::StatefulInteractiveElement;
 use gpui_kit::*;
+use gpui_kit_material::icons::{Icon as MaterialIcon, Symbol};
 use gpui_kit_material::prelude::*;
-use gpui_kit_material::shapes::{ShapeFrame, ShapeKind};
 use std::time::Instant;
-
-use crate::ui::components::m3_pill::{m3_pill, M3PillState, M3PillVariant};
 
 use crate::ui::root::RootView;
 
 mod dialogs;
 use dialogs::JavaDialogs;
 
-// ─── M3 Expressive Dark Tonal Roles (Java Blue seed) ───────────────────────
+// ─── Material helpers ───────────────────────────────────────────────────────
 
-fn rgba_hex(hex: u32, alpha: f32) -> Rgba {
-    let a = (alpha.clamp(0.0, 1.0) * 255.0) as u32;
-    rgba((hex << 8) | a)
+/// Resolve a Material Symbol by upstream name once, falling back to any
+/// catalog symbol if a name is unavailable in the pinned font catalog.
+pub(super) fn symbol(name: &str) -> Symbol {
+    Symbol::named(name).unwrap_or_else(|| {
+        tracing::warn!("Material symbol `{name}` is not in the catalog");
+        Symbol::all().next().expect("Material Symbols catalog is non-empty")
+    })
 }
 
-const SURFACE_DIM: u32 = 0x0B0E14;
-const SURFACE: u32 = 0x10141C;
-const SURFACE_CONTAINER_LOW: u32 = 0x151A24;
-const SURFACE_CONTAINER: u32 = 0x1B212D;
-const SURFACE_CONTAINER_HIGH: u32 = 0x232B3A;
-const SURFACE_CONTAINER_HIGHEST: u32 = 0x2C3648;
-const SURFACE_BRIGHT: u32 = 0x343F54;
+/// A standalone icon colored with an M3 color role.
+pub(super) fn role_icon(name: &str, size: f32, role: ColorRole) -> MaterialIcon {
+    MaterialIcon::from(symbol(name))
+        .size(px(size))
+        .color(Hsla::from(color(role)))
+}
 
-const PRIMARY: u32 = 0xB4C5FF;
-const ON_PRIMARY: u32 = 0x002A78;
-const PRIMARY_CONTAINER: u32 = 0x28418F;
-const ON_PRIMARY_CONTAINER: u32 = 0xD9E2FF;
+/// An icon for a `MaterialButton`/`SplitButton`, which supplies its own
+/// content color from the button's M3 palette.
+pub(super) fn button_icon(name: &str) -> MaterialIcon {
+    MaterialIcon::from(symbol(name))
+}
 
-const SECONDARY_CONTAINER: u32 = 0x2B3B66;
-const ON_SECONDARY_CONTAINER: u32 = 0xCBD8FF;
+/// Apply an M3 type role (family, size, line height and weight).
+pub(super) fn m3_type<E: Styled>(element: E, role: TypeRole) -> E {
+    let scale = role.scale();
+    element
+        .font_family(scale.font_family)
+        .text_size(scale.font_size)
+        .line_height(scale.line_height)
+        .font_weight(FontWeight(scale.font_weight as f32))
+}
 
-const TERTIARY: u32 = 0xD9B8FF;
-const TERTIARY_CONTAINER: u32 = 0x432A63;
-const ON_TERTIARY_CONTAINER: u32 = 0xF0DBFF;
-
-const RUST_ACCENT: u32 = 0xFFB4A8;
-const RUST_CONTAINER: u32 = 0x3B1E1C;
-const ON_RUST_CONTAINER: u32 = 0xFFDAD6;
-
-const ON_SURFACE: u32 = 0xEAEFFB;
-const ON_SURFACE_VARIANT: u32 = 0xB6C0D6;
-const OUTLINE: u32 = 0x8892AA;
-const OUTLINE_VARIANT: u32 = 0x4A556E;
-
-// ─── M3 Expressive Motion Physics (gpui_m3 / androidx.compose.material3) ────
-
-const SPATIAL_FAST_STIFF: f32 = 800.0;
-const SPATIAL_FAST_DAMP: f32 = 0.60;
+// ─── Expressive spatial spring (for one-off page entrances) ─────────────────
 
 const SPATIAL_STIFF: f32 = 380.0;
 const SPATIAL_DAMP: f32 = 0.80;
 
-const SPATIAL_SLOW_STIFF: f32 = 200.0;
-const SPATIAL_SLOW_DAMP: f32 = 0.80;
-
-const EFFECTS_STIFF: f32 = 1600.0;
-const EFFECTS_DAMP: f32 = 1.00;
-
-/// Analytical unit-mass damped spring. Keeps velocity across target changes,
-/// just like Compose MotionScheme.expressive().
+/// Analytical unit-mass damped spring. The built-in Material components own
+/// all of their own motion; this small spring gives the two hero blocks the
+/// same expressive overshoot on first paint.
 #[derive(Clone, Copy, Debug)]
-struct M3Motion {
+pub(super) struct M3Motion {
     from: f32,
     to: f32,
     vel0: f32,
@@ -103,25 +89,12 @@ impl M3Motion {
         }
     }
 
-    fn spatial_fast(initial: f32, now_ms: f64) -> Self {
-        Self::new(initial, now_ms, SPATIAL_FAST_STIFF, SPATIAL_FAST_DAMP)
-    }
-
-    fn spatial(initial: f32, now_ms: f64) -> Self {
+    pub(super) fn spatial(initial: f32, now_ms: f64) -> Self {
         Self::new(initial, now_ms, SPATIAL_STIFF, SPATIAL_DAMP)
-    }
-
-    fn spatial_slow(initial: f32, now_ms: f64) -> Self {
-        Self::new(initial, now_ms, SPATIAL_SLOW_STIFF, SPATIAL_SLOW_DAMP)
-    }
-
-    fn effects(initial: f32, now_ms: f64) -> Self {
-        Self::new(initial, now_ms, EFFECTS_STIFF, EFFECTS_DAMP)
     }
 
     fn set_target(&mut self, target: f32, now_ms: f64) {
         if (self.to - target).abs() > 0.0005 {
-            // Capture current state & velocity (re-target mid-flight).
             self.from = self.value;
             self.vel0 = self.velocity;
             self.to = target;
@@ -160,7 +133,6 @@ impl M3Motion {
 
         self.value = self.to + x;
         self.velocity = v;
-
         if x.abs() < 0.0008 && v.abs() < 0.008 {
             self.value = self.to;
             self.velocity = 0.0;
@@ -170,475 +142,33 @@ impl M3Motion {
     }
 }
 
-// ─── M3 Expressive Shape Painting Helpers ──────────────────────────────────
-
-fn paint_morph_shape(
-    from: ShapeKind,
-    to: ShapeKind,
-    progress: f32,
-    size: f32,
-    rotation: f32,
-    ink: Rgba,
-) -> impl IntoElement {
-    let t = progress.clamp(0.0, 1.0);
-    div().w(px(size)).h(px(size)).child(
-        canvas(
-            |_, _, _| {},
-            move |bounds, _, window, _| {
-                let side = f32::from(bounds.size.width.min(bounds.size.height));
-                let center = bounds.center();
-                let frame = ShapeFrame {
-                    rotation_degrees: rotation,
-                    ..ShapeFrame::morph(from, to, t)
-                };
-                if let Some(path) = frame.path(center, side) {
-                    window.paint_path(path, ink);
-                }
-            },
-        )
-        .size_full(),
-    )
-}
-
-fn paint_static_shape(
-    kind: ShapeKind,
-    size: f32,
-    rotation: f32,
-    ink: Rgba,
-) -> impl IntoElement {
-    div().w(px(size)).h(px(size)).child(
-        canvas(
-            |_, _, _| {},
-            move |bounds, _, window, _| {
-                let side = f32::from(bounds.size.width.min(bounds.size.height));
-                let center = bounds.center();
-                let frame = ShapeFrame {
-                    rotation_degrees: rotation,
-                    ..ShapeFrame::still(kind)
-                };
-                if let Some(path) = frame.path(center, side) {
-                    window.paint_path(path, ink);
-                }
-            },
-        )
-        .size_full(),
-    )
-}
-
-/// Frosted-glass ambient background: soft concentric M3E shapes, not harsh circles.
-fn ambient_frost_backdrop(clock: f32) -> impl IntoElement {
-    div().absolute().inset_0().overflow_hidden().child(
-        canvas(
-            |_, _, _| {},
-            move |bounds, _, window, _| {
-                let w: f32 = bounds.size.width.into();
-                let h: f32 = bounds.size.height.into();
-                let side = w.min(h);
-
-                // Large soft Cookie12Sided top-left ambient wash
-                let mut c1 = bounds.center();
-                c1.x = px(w * 0.24 + 22.0 * (clock * 0.5).sin());
-                c1.y = px(h * 0.22 + 16.0 * (clock * 0.4).cos());
-                let f1 = ShapeFrame {
-                    rotation_degrees: clock * 6.0 - 12.0,
-                    ..ShapeFrame::still(ShapeKind::Cookie12Sided)
-                };
-                if let Some(p) = f1.path(c1, side * 0.92) {
-                    window.paint_path(p, rgba_hex(PRIMARY_CONTAINER, 0.13));
-                }
-
-                // SoftBurst right-bottom ambient glow
-                let mut c2 = bounds.center();
-                c2.x = px(w * 0.82 + 18.0 * (clock * 0.45).cos());
-                c2.y = px(h * 0.78 + 14.0 * (clock * 0.35).sin());
-                let f2 = ShapeFrame {
-                    rotation_degrees: -clock * 5.0 + 18.0,
-                    ..ShapeFrame::still(ShapeKind::SoftBurst)
-                };
-                if let Some(p) = f2.path(c2, side * 0.78) {
-                    window.paint_path(p, rgba_hex(TERTIARY_CONTAINER, 0.11));
-                }
-
-                // Subtle Diamond dot matrix near hero
-                // Sparse diamond dot matrix (10x6 ≈ 45 painted paths) so
-                // continuous ambient drift stays cheap.
-                let cols = 10usize;
-                let rows = 6usize;
-                let spacing = 26.0f32;
-                let grid_w = (cols - 1) as f32 * spacing;
-                let grid_h = (rows - 1) as f32 * spacing;
-                let start_x = w * 0.5 - grid_w * 0.5;
-                let start_y = h * 0.5 - grid_h * 0.5 - 20.0;
-                let dot = ShapeFrame::still(ShapeKind::Diamond);
-                for r in 0..rows {
-                    for c in 0..cols {
-                        let dx = (c as f32 - (cols - 1) as f32 * 0.5) / (cols as f32 * 0.5);
-                        let dy = (r as f32 - (rows - 1) as f32 * 0.5) / (rows as f32 * 0.5);
-                        let dist = (dx * dx + dy * dy).sqrt();
-                        if dist > 1.02 {
-                            continue;
-                        }
-                        let fade = (1.0 - dist).clamp(0.0, 1.0);
-                        let alpha = 0.10 * fade;
-                        if alpha < 0.01 {
-                            continue;
-                        }
-                        let mut pt = bounds.center();
-                        pt.x = px(start_x + c as f32 * spacing);
-                        pt.y = px(start_y + r as f32 * spacing);
-                        if let Some(p) = dot.path(pt, 2.6) {
-                            window.paint_path(p, rgba_hex(ON_PRIMARY_CONTAINER, alpha));
-                        }
-                    }
-                }
-            },
-        )
-        .size_full(),
-    )
-}
-
-// ─── Crisp Expressive Vector Icons ─────────────────────────────────────────
-
-fn ic_play(size: f32, ink: Rgba) -> impl IntoElement {
-    div()
-        .w(px(size))
-        .h(px(size))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            div()
-                .ml(px(size * 0.06))
-                .text_size(px(size * 1.15))
-                .text_color(ink)
-                .child("▶"),
-        )
-}
-
-fn ic_plus(size: f32, ink: Rgba) -> impl IntoElement {
-    div()
-        .w(px(size))
-        .h(px(size))
-        .relative()
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            div()
-                .absolute()
-                .w(px(size * 0.78))
-                .h(px(size * 0.16))
-                .rounded_full()
-                .bg(ink),
-        )
-        .child(
-            div()
-                .absolute()
-                .w(px(size * 0.16))
-                .h(px(size * 0.78))
-                .rounded_full()
-                .bg(ink),
-        )
-}
-
-#[allow(dead_code)]
-fn ic_compass(size: f32, ink: Rgba) -> impl IntoElement {
-    div()
-        .w(px(size))
-        .h(px(size))
-        .rounded_full()
-        .border_2()
-        .border_color(ink)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            div()
-                .w(px(size * 0.36))
-                .h(px(size * 0.36))
-                .rounded(px(3.0))
-                .bg(ink),
-        )
-}
-
-#[allow(dead_code)]
-fn ic_layers(size: f32, ink: Rgba) -> impl IntoElement {
-    div()
-        .w(px(size))
-        .h(px(size))
-        .relative()
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            div()
-                .w(px(size * 0.72))
-                .h(px(size * 0.72))
-                .rounded(px(4.0))
-                .border_2()
-                .border_color(ink),
-        )
-        .child(
-            div()
-                .absolute()
-                .w(px(size * 0.30))
-                .h(px(size * 0.30))
-                .rounded(px(2.0))
-                .bg(ink),
-        )
-}
-
-#[allow(dead_code)]
-fn ic_world(size: f32, ink: Rgba) -> impl IntoElement {
-    div()
-        .w(px(size))
-        .h(px(size))
-        .rounded(px(4.0))
-        .border_2()
-        .border_color(ink)
-        .relative()
-        .child(
-            div()
-                .absolute()
-                .top(px(size * 0.16))
-                .left(px(size * 0.16))
-                .w(px(size * 0.24))
-                .h(px(size * 0.24))
-                .rounded_full()
-                .bg(ink),
-        )
-        .child(
-            div()
-                .absolute()
-                .bottom(px(size * 0.16))
-                .left(px(size * 0.18))
-                .right(px(size * 0.18))
-                .h(px(2.5))
-                .rounded_full()
-                .bg(ink),
-        )
-}
-
-#[allow(dead_code)]
-fn ic_library(size: f32, ink: Rgba) -> impl IntoElement {
-    div()
-        .w(px(size))
-        .h(px(size))
-        .flex()
-        .flex_col()
-        .justify_center()
-        .gap(px(4.0))
-        .child(
-            div()
-                .w_full()
-                .h(px(4.0))
-                .rounded_full()
-                .bg(ink),
-        )
-        .child(
-            div()
-                .w_full()
-                .h(px(4.0))
-                .rounded_full()
-                .bg(ink),
-        )
-}
-
-fn ic_tune(size: f32, ink: Rgba) -> impl IntoElement {
-    div()
-        .w(px(size))
-        .h(px(size))
-        .flex()
-        .flex_col()
-        .justify_center()
-        .gap(px(4.5))
-        .child(
-            div()
-                .w_full()
-                .h(px(2.5))
-                .rounded_full()
-                .bg(ink)
-                .flex()
-                .items_center()
-                .child(
-                    div()
-                        .ml(px(size * 0.52))
-                        .w(px(5.0))
-                        .h(px(5.0))
-                        .rounded_full()
-                        .bg(rgba_hex(SURFACE, 1.0))
-                        .border_1()
-                        .border_color(ink),
-                ),
-        )
-        .child(
-            div()
-                .w_full()
-                .h(px(2.5))
-                .rounded_full()
-                .bg(ink)
-                .flex()
-                .items_center()
-                .child(
-                    div()
-                        .ml(px(size * 0.16))
-                        .w(px(5.0))
-                        .h(px(5.0))
-                        .rounded_full()
-                        .bg(rgba_hex(SURFACE, 1.0))
-                        .border_1()
-                        .border_color(ink),
-                ),
-        )
-        .child(
-            div()
-                .w_full()
-                .h(px(2.5))
-                .rounded_full()
-                .bg(ink)
-                .flex()
-                .items_center()
-                .child(
-                    div()
-                        .ml(px(size * 0.40))
-                        .w(px(5.0))
-                        .h(px(5.0))
-                        .rounded_full()
-                        .bg(rgba_hex(SURFACE, 1.0))
-                        .border_1()
-                        .border_color(ink),
-                ),
-        )
-}
-
-fn ic_exit(size: f32, ink: Rgba) -> impl IntoElement {
-    div()
-        .w(px(size))
-        .h(px(size))
-        .relative()
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            div()
-                .absolute()
-                .left(px(1.0))
-                .w(px(size * 0.48))
-                .h(px(size * 0.74))
-                .border_2()
-                .border_color(ink)
-                .rounded(px(4.0)),
-        )
-        .child(
-            div()
-                .absolute()
-                .right(px(3.0))
-                .w(px(size * 0.44))
-                .h(px(2.5))
-                .rounded_full()
-                .bg(ink),
-        )
-        .child(
-            div()
-                .absolute()
-                .right(px(1.0))
-                .text_size(px(size * 0.9))
-                .text_color(ink)
-                .child("›"),
-        )
-}
-
-fn ic_download(size: f32, ink: Rgba) -> impl IntoElement {
-    div()
-        .w(px(size))
-        .h(px(size))
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(px(2.0))
-        .child(
-            div()
-                .text_size(px(size * 0.72))
-                .text_color(ink)
-                .child("↓"),
-        )
-        .child(
-            div()
-                .w(px(size * 0.80))
-                .h(px(2.5))
-                .rounded_full()
-                .bg(ink),
-        )
-}
-
-// ─── View ──────────────────────────────────────────────────────────────────
+// ─── View ───────────────────────────────────────────────────────────────────
 
 pub struct JavaClientView {
     parent: WeakEntity<RootView>,
     start_time: Instant,
     selected_nav: usize,
     dropdown_open: bool,
-    dropdown_t: M3Motion,
+    discover_filter: usize,
+    discover_search: Option<Entity<InputState>>,
     dialogs: JavaDialogs,
-
-    // M3 Expressive springs
     entrance_hero: M3Motion,
-    entrance_action: M3Motion,
-    entrance_bottom: M3Motion,
-
-    hover_create: M3Motion,
-    hover_create_drop: M3Motion,
-    hover_import: M3Motion,
-    hover_move_rust: M3Motion,
-    hover_fab: M3Motion,
-    hover_nav: [M3Motion; 5],
-    nav_indicator: M3Motion,
-    logo_morph: M3Motion,
-
-    pill_create: M3PillState,
-    pill_create_drop: M3PillState,
-    pill_import: M3PillState,
-    pill_move_rust: M3PillState,
-    pill_fab: M3PillState,
+    entrance_footer: M3Motion,
 }
 
 impl JavaClientView {
     pub fn new(parent: WeakEntity<RootView>, _cx: &mut Context<Self>) -> Self {
         let now = 0.0;
-
         Self {
             parent,
             start_time: Instant::now(),
             selected_nav: 0,
             dropdown_open: false,
-            dropdown_t: M3Motion::spatial_fast(0.0, now),
+            discover_filter: 0,
+            discover_search: None,
             dialogs: JavaDialogs::new(now),
-
-            // Staggered entrance: spatial springs start at 0 -> 1 with overshoot.
             entrance_hero: M3Motion::spatial(0.0, now),
-            entrance_action: M3Motion::spatial(0.0, now),
-            entrance_bottom: M3Motion::spatial(0.0, now),
-
-            hover_create: M3Motion::spatial_fast(0.0, now),
-            hover_create_drop: M3Motion::spatial_fast(0.0, now),
-            hover_import: M3Motion::spatial_fast(0.0, now),
-            hover_move_rust: M3Motion::spatial_fast(0.0, now),
-            hover_fab: M3Motion::spatial_fast(0.0, now),
-            hover_nav: [
-                M3Motion::spatial_fast(0.0, now),
-                M3Motion::spatial_fast(0.0, now),
-                M3Motion::spatial_fast(0.0, now),
-                M3Motion::spatial_fast(0.0, now),
-                M3Motion::spatial_fast(0.0, now),
-            ],
-            nav_indicator: M3Motion::new(0.0, now, SPATIAL_STIFF, 0.60),
-            logo_morph: M3Motion::spatial(0.0, now),
-            pill_create: M3PillState::new(now),
-            pill_create_drop: M3PillState::new(now),
-            pill_import: M3PillState::new(now),
-            pill_move_rust: M3PillState::new(now),
-            pill_fab: M3PillState::new(now),
+            entrance_footer: M3Motion::spatial(0.0, now),
         }
     }
 
@@ -650,31 +180,13 @@ impl JavaClientView {
 
     fn tick_motions(&mut self, now_ms: f64) -> bool {
         let mut animating = false;
-
-        // Entrance choreography: stagger hero -> action (+50ms) -> bottom (+100ms) -> right (+80ms)
         if now_ms > 0.0 {
             self.entrance_hero.set_target(1.0, now_ms);
         }
-        if now_ms > 50.0 {
-            self.entrance_action.set_target(1.0, now_ms - 50.0);
+        if now_ms > 90.0 {
+            self.entrance_footer.set_target(1.0, now_ms - 90.0);
         }
-        if now_ms > 100.0 {
-            self.entrance_bottom.set_target(1.0, now_ms - 100.0);
-        }
-
-        for m in [
-            &mut self.entrance_hero,
-            &mut self.entrance_action,
-            &mut self.entrance_bottom,
-            &mut self.hover_create,
-            &mut self.hover_create_drop,
-            &mut self.hover_import,
-            &mut self.hover_move_rust,
-            &mut self.hover_fab,
-            &mut self.nav_indicator,
-            &mut self.logo_morph,
-            &mut self.dropdown_t,
-        ] {
+        for m in [&mut self.entrance_hero, &mut self.entrance_footer] {
             let _ = m.sample(now_ms);
             if m.unsettled {
                 animating = true;
@@ -683,452 +195,302 @@ impl JavaClientView {
         if self.tick_dialogs(now_ms) {
             animating = true;
         }
-        for i in 0..5 {
-            let _ = self.hover_nav[i].sample(now_ms);
-            if self.hover_nav[i].unsettled {
-                animating = true;
-            }
-        }
-        for p in [
-            &mut self.pill_create,
-            &mut self.pill_create_drop,
-            &mut self.pill_import,
-            &mut self.pill_move_rust,
-            &mut self.pill_fab,
-        ] {
-            if p.tick(now_ms) {
-                animating = true;
-            }
-        }
-
         animating
     }
 
-    fn render_topbar(&mut self, now_ms: f64, cx: &mut Context<Self>) -> impl IntoElement {
-        let hover_move = self.hover_move_rust.sample(now_ms);
-        let _rust_scale = 1.0 + 0.045 * hover_move;
-        let shape_t = self.logo_morph.sample(now_ms).clamp(0.0, 1.0);
+    fn ensure_discover_search(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        if self.discover_search.is_none() {
+            let input = cx.new(|cx| {
+                InputState::new(window, cx).placeholder("Search mods, modpacks, and more...")
+            });
+            self.discover_search = Some(input);
+        }
+        self.discover_search.clone().unwrap()
+    }
 
-        div()
-            .w_full()
-            .h(px(64.0))
+    fn nav_value(&self) -> &'static str {
+        match self.selected_nav {
+            0 => "home",
+            1 => "discover",
+            2 => "skins",
+            3 => "gallery",
+            _ => "servers",
+        }
+    }
+
+    fn render_topbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let brand = div()
             .flex()
             .flex_row()
             .items_center()
-            .px(px(18.0))
-            .gap(px(10.0))
-            // Frosted glass top bar (translucent M3 tonal role, no border)
-            .bg(rgba_hex(SURFACE_CONTAINER, 0.72))
-            .border_b_1()
-            .border_color(rgba_hex(0xFFFFFF, 0.06))
-            // Top-left: DayzMC Brand with morphing M3E shape mark
+            .gap(rem(10.0))
+            .child(crate::assets::launcher_icon(28.0, 1280.0, 1.0))
             .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(11.0))
-                    .mr(px(4.0))
-                    .child(
-                        div()
-                            .relative()
-                            .w(px(36.0))
-                            .h(px(36.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .id("java-logo-hover")
-                            .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
-                                let now = this.start_time.elapsed().as_secs_f64() * 1000.0;
-                                this.logo_morph.set_target(if *hovered { 1.0 } else { 0.0 }, now);
-                                cx.notify();
-                            }))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    let now = this.start_time.elapsed().as_secs_f64() * 1000.0;
-                                    this.logo_morph.set_target(1.0, now);
-                                    tracing::info!("DayzMC brand clicked");
-                                    cx.notify();
-                                }),
-                            )
-                            .child(crate::assets::launcher_icon(
-                                36.0 + 4.0 * shape_t.clamp(0.0, 1.0),
-                                1280.0,
-                                1.0,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .text_size(px(19.0))
-                                    .text_color(rgba_hex(ON_SURFACE, 1.0))
-                                    .child("DayzMC"),
-                            )
-                            .child(
-                                div()
-                                    .px(px(9.0))
-                                    .py(px(3.5))
-                                    .rounded_full()
-                                    .bg(rgba_hex(PRIMARY_CONTAINER, 0.92))
-                                    .child(
-                                        div()
-                                            .text_size(px(10.0))
-                                            .text_color(rgba_hex(ON_PRIMARY_CONTAINER, 1.0))
-                                            .child("JAVA"),
-                                    ),
-                            ),
-                    ),
+                m3_type(div(), TypeRole::TitleLarge)
+                    .text_color(color(ColorRole::ON_SURFACE))
+                    .child("DayzMC"),
             )
-            // Back / Forward circular tonal buttons
             .child(
                 div()
-                    .w(px(34.0))
-                    .h(px(34.0))
+                    .px(rem(10.0))
+                    .py(rem(3.0))
                     .rounded_full()
-                    .bg(rgba_hex(SURFACE_CONTAINER_HIGH, 0.80))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
+                    .bg(color(ColorRole::SECONDARY_CONTAINER))
                     .child(
-                        div()
-                            .text_size(px(20.0))
-                            .text_color(rgba_hex(ON_SURFACE_VARIANT, 0.9))
-                            .child("‹"),
+                        m3_type(div(), TypeRole::LabelMedium)
+                            .text_color(color(ColorRole::ON_SECONDARY_CONTAINER))
+                            .child("Java"),
                     ),
-            )
-            .child(
-                div()
-                    .w(px(34.0))
-                    .h(px(34.0))
-                    .rounded_full()
-                    .bg(rgba_hex(SURFACE_CONTAINER_HIGH, 0.45))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .child(
-                        div()
-                            .text_size(px(20.0))
-                            .text_color(rgba_hex(OUTLINE_VARIANT, 0.8))
-                            .child("›"),
-                    ),
-            )
-            // Breadcrumb pill: ▶ Home
-            .child(
+            );
+
+        TopAppBar::new("java-top-bar", TopAppBarVariant::Small)
+            .container(ColorRole::SURFACE_CONTAINER_LOW)
+            .title_content(brand)
+            .action(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(8.0))
-                    .px(px(13.0))
-                    .py(px(7.0))
-                    .rounded_full()
-                    .bg(rgba_hex(SURFACE_CONTAINER_HIGH, 0.65))
-                    .child(ic_play(11.0, rgba_hex(PRIMARY, 0.95)))
+                    .gap(rem(4.0))
                     .child(
-                        div()
-                            .text_size(px(14.0))
-                            .text_color(rgba_hex(ON_SURFACE, 0.95))
-                            .child("Home"),
-                    ),
-            )
-            .child(div().flex_1())
-            // Top-right: M3 Expressive "Move to Rust" pill
-            .child(m3_pill(
-                "java-pill-move-rust",
-                &mut self.pill_move_rust,
-                |v: &mut JavaClientView| &mut v.pill_move_rust,
-                M3PillVariant::Tonal {
-                    bg: 0x232B3A,
-                    fg: 0xEAEFFB,
-                },
-                None,
-                38.0,
-                now_ms,
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .w(px(10.0))
-                            .h(px(10.0))
-                            .rounded_full()
-                            .bg(rgba_hex(RUST_ACCENT, 1.0)),
+                        material_button("java-move-rust", ButtonVariant::Tonal)
+                            .button_size(ButtonSize::Small)
+                            .icon(button_icon("swap_horiz"))
+                            .child("Move to Rust")
+                            .on_click(cx.listener(|this, _, _, cx| this.go_to_mode_select(cx))),
                     )
                     .child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(rgba_hex(ON_SURFACE, 1.0))
-                            .child("Move to Rust"),
-                    ),
-                |this, _window, cx| {
-                    tracing::info!("Switching back to engine selector (Rust / Java)");
-                    this.go_to_mode_select(cx);
-                },
-                cx,
-            ))
-            // Window chrome buttons (M3 tonal circles)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.0))
-                    .ml(px(6.0))
-                    .child(
-                        div()
-                            .w(px(32.0))
-                            .h(px(32.0))
-                            .rounded_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                div()
-                                    .w(px(12.0))
-                                    .h(px(2.0))
-                                    .rounded_full()
-                                    .bg(rgba_hex(ON_SURFACE_VARIANT, 0.85)),
-                            ),
+                        IconButton::new(
+                            "java-settings",
+                            button_icon("settings"),
+                            "Settings",
+                        )
+                        .button_size(ButtonSize::Small)
+                        .on_click(cx.listener(|_, _, _, _| {
+                            tracing::info!("Settings clicked");
+                        })),
                     )
                     .child(
-                        div()
-                            .w(px(32.0))
-                            .h(px(32.0))
-                            .rounded_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                div()
-                                    .w(px(11.0))
-                                    .h(px(11.0))
-                                    .rounded(px(2.5))
-                                    .border_2()
-                                    .border_color(rgba_hex(ON_SURFACE_VARIANT, 0.85)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w(px(32.0))
-                            .h(px(32.0))
-                            .rounded_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                div()
-                                    .text_size(px(14.0))
-                                    .text_color(rgba_hex(ON_SURFACE_VARIANT, 0.85))
-                                    .child("✕"),
-                            ),
+                        IconButton::new(
+                            "java-exit",
+                            button_icon("logout"),
+                            "Back to engine selection",
+                        )
+                        .button_size(ButtonSize::Small)
+                        .on_click(cx.listener(|this, _, _, cx| this.go_to_mode_select(cx))),
                     ),
             )
     }
 
-    fn render_rail(&mut self, now_ms: f64, cx: &mut Context<Self>) -> impl IntoElement {
-        let nav_pos = self.nav_indicator.sample(now_ms);
-        let item_pitch = 46.0 + 8.0; // height + gap between tabs
+    fn render_rail(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity().downgrade();
+        let destinations = [
+            ("home", "Home", "home"),
+            ("discover", "Discover", "explore"),
+            ("skins", "Skins", "checkroom"),
+            ("gallery", "Gallery", "photo_library"),
+            ("servers", "Servers", "dns"),
+        ];
+        let items = destinations
+            .into_iter()
+            .map(|(value, label, icon_name)| {
+                NavItem::new(value, label, NavIcon::symbol(symbol(icon_name)))
+            })
+            .collect::<Vec<_>>();
 
-        // Tab 0 is Home (play.png); Tabs 1..=4 are submenu icons
-        let tab_names = ["play", "compass", "shirt", "image", "server"];
+        let fab = Fab::new(
+            "java-rail-fab",
+            button_icon("add"),
+            "Create instance",
+        )
+        .size(FabSize::Regular)
+        .color(FabColor::PrimaryContainer)
+        .on_click(cx.listener(|this, _, _, cx| this.open_create_dialog(cx)));
 
-        // M3E active indicator morph: elongated pill centred on the active slot.
-        let clamped = nav_pos.clamp(0.0, 4.0);
-        let overshoot = (nav_pos - clamped).abs();
-        let pill_w = 52.0 + 4.0 * overshoot.min(0.5);
-        let pill_h = 50.0 + 3.0 * overshoot.min(0.5);
-        let pill_top = 14.0 + clamped * item_pitch + (46.0 - pill_h) * 0.5;
-        let pill_left = (74.0 - pill_w) * 0.5;
+        NavigationRail::new("java-nav-rail", "Main navigation")
+            .items(items)
+            .selected(self.nav_value())
+            .expanded(false)
+            .container(ColorRole::SURFACE_CONTAINER_LOW)
+            .fab(fab)
+            .on_change(move |value, _window, cx| {
+                let value = value.clone();
+                let _ = view.update(cx, |this, cx| {
+                    this.selected_nav = match value.as_ref() {
+                        "home" => 0,
+                        "discover" => 1,
+                        "skins" => 2,
+                        "gallery" => 3,
+                        _ => 4,
+                    };
+                    cx.notify();
+                });
+            })
+    }
 
-        let mut rail = div()
-            .w(px(74.0))
-            .h_full()
-            .relative()
+    fn render_home(
+        &mut self,
+        now_ms: f64,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p_hero = self.entrance_hero.sample(now_ms);
+        let p_footer = self.entrance_footer.sample(now_ms);
+        let hero_p = p_hero.clamp(0.0, 1.0);
+        let footer_p = p_footer.clamp(0.0, 1.0);
+        let view = cx.entity().downgrade();
+
+        // Menu actions for the expressive split button.
+        let menu = MaterialMenu::new("java-create-menu-items")
+            .item({
+                let view = view.clone();
+                MaterialMenuItem::new("Custom setup")
+                    .leading(button_icon("tune"))
+                    .on_click(move |_, _, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            this.open_create_dialog(cx);
+                        });
+                    })
+            })
+            .item({
+                let view = view.clone();
+                MaterialMenuItem::new("Upload modpack")
+                    .leading(button_icon("upload_file"))
+                    .on_click(move |_, _, cx| {
+                        let _ = view.update(cx, |this, cx| this.pick_modpack(cx));
+                    })
+            })
+            .item({
+                let view = view.clone();
+                MaterialMenuItem::new("Import instance")
+                    .leading(button_icon("inventory_2"))
+                    .on_click(move |_, _, cx| {
+                        let _ = view.update(cx, |this, cx| this.open_import_dialog(cx));
+                    })
+            });
+
+        let create_split = SplitButton::new(
+            "java-create-split",
+            "Create instance",
+            "More create options",
+        )
+        .icon(button_icon("add"))
+        .menu(menu)
+        .variant(ButtonVariant::Filled)
+        .button_size(ButtonSize::Large)
+        .open(self.dropdown_open)
+        .on_toggle(cx.listener(|this, open: &bool, _, cx| {
+            this.dropdown_open = *open;
+            cx.notify();
+        }))
+        .on_click(cx.listener(|this, _, _, cx| this.open_create_dialog(cx)));
+
+        let hero = div()
             .flex()
             .flex_col()
             .items_center()
-            .py(px(14.0))
-            .gap(px(8.0))
-            .bg(rgba_hex(SURFACE_CONTAINER_LOW, 0.80))
-            .border_r_1()
-            .border_color(rgba_hex(0xFFFFFF, 0.05));
-
-        // Shared M3E morphing pill indicator
-        rail = rail.child(
-            div()
-                .absolute()
-                .top(px(pill_top))
-                .left(px(pill_left))
-                .w(px(pill_w))
-                .h(px(pill_h))
-                .rounded_full()
-                .bg(rgba_hex(PRIMARY_CONTAINER, 0.96))
-                .border_1()
-                .border_color(rgba_hex(PRIMARY, 0.22)),
-        );
-
-        for (i, name) in tab_names.iter().enumerate() {
-            let _ = self.hover_nav[i].sample(now_ms);
-            let active = self.selected_nav == i;
-            let h_hover = self.hover_nav[i].value.clamp(0.0, 1.0);
-
-            // M3E spatial icon pop: active tab scales 1.0 -> 1.12
-            let icon_scale = if active { 1.12 } else { 1.0 };
-            let icon_size = 21.0 * icon_scale;
-
-            let item = div()
-                .relative()
-                .w(px(46.0))
-                .h(px(46.0))
-                .rounded_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .id(SharedString::from(format!("java-nav-{}", i)))
-                .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
-                    let now = this.start_time.elapsed().as_secs_f64() * 1000.0;
-                    this.hover_nav[i].set_target(if *hovered { 1.0 } else { 0.0 }, now);
-                    cx.notify();
-                }))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        let now = this.start_time.elapsed().as_secs_f64() * 1000.0;
-                        this.selected_nav = i;
-                        this.nav_indicator.set_target(i as f32, now);
-                        cx.notify();
-                    }),
-                )
-                // Soft hover wash on non-active tabs only
-                .when(h_hover > 0.01 && !active, |el| {
-                    el.child(
+            .mt(px(22.0 * (1.0 - p_hero)))
+            .opacity((0.35 + 0.65 * hero_p).clamp(0.0, 1.0))
+            .child(
+                div()
+                    .relative()
+                    .size(px(132.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .mb(rem(22.0))
+                    .child(
                         div()
                             .absolute()
-                            .inset_0()
+                            .size(px(128.0))
+                            .rounded(px(44.0))
+                            .bg(color(ColorRole::PRIMARY_CONTAINER)),
+                    )
+                    .child(role_icon(
+                        "sports_esports",
+                        64.0,
+                        ColorRole::ON_PRIMARY_CONTAINER,
+                    ))
+                    .child(
+                        div()
+                            .absolute()
+                            .right(px(0.0))
+                            .bottom(px(0.0))
+                            .size(px(42.0))
                             .rounded_full()
-                            .bg(rgba_hex(SURFACE_CONTAINER_HIGH, 0.55 * h_hover)),
-                    )
-                })
-                .child(
-                    div()
-                        .w(px(icon_size))
-                        .h(px(icon_size))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(crate::assets::submenu_icon(name, icon_size)),
-                );
-
-            rail = rail.child(item);
-        }
-
-        // Divider + Plus button (plus.png)
-        rail = rail
-            .child(
-                div()
-                    .w(px(26.0))
-                    .h(px(1.0))
-                    .bg(rgba_hex(0xFFFFFF, 0.08))
-                    .my(px(6.0)),
+                            .bg(color(ColorRole::TERTIARY_CONTAINER))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(role_icon(
+                                "auto_awesome",
+                                20.0,
+                                ColorRole::ON_TERTIARY_CONTAINER,
+                            )),
+                    ),
             )
             .child(
-                div()
-                    .w(px(42.0))
-                    .h(px(42.0))
-                    .rounded_full()
-                    .bg(rgba_hex(SURFACE_CONTAINER_HIGH, 0.90))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .id("java-nav-plus")
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            tracing::info!("Rail plus clicked");
-                            this.open_create_dialog(cx);
-                        }),
-                    )
-                    .child(crate::assets::submenu_icon("plus", 19.0)),
+                m3_type(div(), TypeRole::DisplaySmall)
+                    .text_color(color(ColorRole::ON_SURFACE))
+                    .child("Welcome to DayzMC"),
             )
-            .child(div().flex_1())
+            .child(div().h(rem(8.0)))
             .child(
-                div()
-                    .w(px(42.0))
-                    .h(px(42.0))
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .child(ic_tune(19.0, rgba_hex(ON_SURFACE_VARIANT, 0.9))),
-            )
-            .child(
-                div()
-                    .w(px(42.0))
-                    .h(px(42.0))
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .child(ic_exit(19.0, rgba_hex(ON_SURFACE_VARIANT, 0.9))),
+                m3_type(div(), TypeRole::BodyLarge)
+                    .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                    .child("Ready to start playing?"),
             );
 
-        rail
-    }
+        let action_block = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .mt(rem(28.0).to_pixels(px(1.0)))
+            .opacity((0.35 + 0.65 * hero_p).clamp(0.0, 1.0))
+            .child(create_split)
+            .child(
+                div().mt(rem(12.0)).child(
+                    m3_type(div(), TypeRole::BodySmall)
+                        .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                        .child("Press N to quick create an instance"),
+                ),
+            );
 
-    fn render_center(&mut self, now_ms: f64, cx: &mut Context<Self>) -> AnyElement {
-        if self.selected_nav != 0 {
-            return self.render_discover(now_ms, cx);
-        }
-        let p_hero = self.entrance_hero.sample(now_ms);
-        let p_action = self.entrance_action.sample(now_ms);
-        let p_bottom = self.entrance_bottom.sample(now_ms);
-
-        let h_create = self.hover_create.sample(now_ms);
-        let h_drop = self.hover_create_drop.sample(now_ms);
-        let _h_import = self.hover_import.sample(now_ms);
-
-        let logo_t = self.logo_morph.sample(now_ms).clamp(0.0, 1.0);
-
-        // Spatial springs overshoot > 1.0 -> use raw value for translateY/scale bounce
-        let hero_y = 26.0 * (1.0 - p_hero);
-        let action_y = 20.0 * (1.0 - p_action);
-        let bottom_y = 16.0 * (1.0 - p_bottom);
-
-        let hero_scale = 0.86 + 0.14 * p_hero;
-        let _btn_scale = 1.0 + 0.045 * h_create + 0.025 * h_drop;
-
-        let clock = (now_ms / 1000.0) as f32;
+        let footer = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(rem(10.0))
+            .pb(rem(28.0))
+            .mt(px(18.0 * (1.0 - p_footer)))
+            .opacity((0.35 + 0.65 * footer_p).clamp(0.0, 1.0))
+            .child(
+                m3_type(div(), TypeRole::BodyMedium)
+                    .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                    .child("Escaping another launcher?"),
+            )
+            .child(
+                material_button("java-import-launcher", ButtonVariant::Tonal)
+                    .button_size(ButtonSize::Medium)
+                    .icon(button_icon("download"))
+                    .child("Import from launcher")
+                    .on_click(cx.listener(|this, _, _, cx| this.open_import_dialog(cx))),
+            );
 
         div()
             .flex_1()
             .h_full()
             .relative()
             .overflow_hidden()
-            .bg(rgba_hex(SURFACE, 0.65))
-            // Ambient frosted M3E shapes + dot matrix
-            .child(ambient_frost_backdrop(clock))
+            .bg(color(ColorRole::SURFACE))
             .child(
                 div()
                     .size_full()
                     .flex()
                     .flex_col()
-                    .relative()
-                    // Center Hero + Action
                     .child(
                         div()
                             .flex_1()
@@ -1137,363 +499,205 @@ impl JavaClientView {
                             .flex_col()
                             .items_center()
                             .justify_center()
-                            .gap(px(0.0))
-                            // Hero Block (always visible, bouncy spatial spring)
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .mt(px(hero_y))
-                                    .opacity(0.35 + 0.65 * p_hero.clamp(0.0, 1.0))
-                                    // Morphing 96px M3E Shape Avatar
-                                    .child(
-                                        div()
-                                            .relative()
-                                            .w(px(104.0))
-                                            .h(px(104.0))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .mb(px(22.0))
-                                            .child(paint_static_shape(
-                                                ShapeKind::SoftBurst,
-                                                104.0,
-                                                -10.0 + 6.0 * clock,
-                                                rgba_hex(PRIMARY, 0.16),
-                                            ))
-                                            .child(crate::assets::launcher_icon(
-                                                96.0 * hero_scale + 4.0 * logo_t,
-                                                1280.0,
-                                                1.0,
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(32.0))
-                                            .text_color(rgba_hex(ON_SURFACE, 1.0))
-                                            .child("Welcome to DayzMC"),
-                                    )
-                                    .child(div().h(px(8.0)))
-                                    .child(
-                                        div()
-                                            .text_size(px(15.5))
-                                            .text_color(rgba_hex(ON_SURFACE_VARIANT, 0.95))
-                                            .child("Ready to start playing?"),
-                                    ),
-                            )
-                            // Split Expressive Pill Button (+50ms stagger)
-                            // Selector pill on the left, main action pill on the right —
-                            // matching the compact Caelestia split-button capsule.
-                            .child(
-                                div()
-                                    .mt(px(24.0 + action_y))
-                                    .opacity(0.35 + 0.65 * p_action.clamp(0.0, 1.0))
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(2.0))
-                                    .child(
-                                        MenuPopup::new(
-                                            "java-create-menu",
-                                            material_button(
-                                                "java-pill-create-drop",
-                                                ButtonVariant::Filled,
-                                            )
-                                            .w(px(52.0))
-                                            .h(px(50.0))
-                                            .bg(rgba_hex(PRIMARY, 1.0))
-                                            .text_color(rgba_hex(ON_PRIMARY, 1.0))
-                                            .child(
-                                                div()
-                                                    .text_size(px(15.0))
-                                                    .text_color(rgba_hex(ON_PRIMARY, 1.0))
-                                                    .child("⌄"),
-                                            ),
-                                            MaterialMenu::new("java-create-menu-items")
-                                                .items([MaterialMenuItem::new("Skip").on_click(
-                                                    |_, _, _| {
-                                                        tracing::info!(
-                                                            "Create menu: Skip clicked"
-                                                        );
-                                                    },
-                                                )])
-                                                .density(MenuDensity::Dense),
-                                        )
-                                        .open(self.dropdown_open)
-                                        .on_open_change(cx.listener(
-                                            |this, open: &bool, _, cx| {
-                                                this.dropdown_open = *open;
-                                                cx.notify();
-                                            },
-                                        )),
-                                    )
-                                    .child(
-                                        material_button(
-                                            "java-pill-create",
-                                            ButtonVariant::Filled,
-                                        )
-                                        .h(px(50.0))
-                                        .bg(rgba_hex(PRIMARY, 1.0))
-                                        .text_color(rgba_hex(ON_PRIMARY, 1.0))
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .flex_row()
-                                                .items_center()
-                                                .gap(px(10.0))
-                                                // Rounded-square icon tile (Caelestia style)
-                                                .child(
-                                                    div()
-                                                        .w(px(26.0))
-                                                        .h(px(26.0))
-                                                        .rounded(px(7.0))
-                                                        .bg(rgba_hex(ON_PRIMARY, 1.0))
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_center()
-                                                        .child(ic_plus(
-                                                            14.0,
-                                                            rgba_hex(PRIMARY, 1.0),
-                                                        )),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(px(15.5))
-                                                        .text_color(rgba_hex(
-                                                            ON_PRIMARY, 1.0,
-                                                        ))
-                                                        .child("Create an instance"),
-                                                ),
-                                        )
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            tracing::info!("Create an instance clicked");
-                                            this.open_create_dialog(cx);
-                                        })),
-                                    ),
-                            )
-                            // Dropdown menu is rendered as a floating Popover overlay
-                            // at the end of render_center, not inline here.
-                            // Shortcut hint
-                            .child(
-                                div()
-                                    .mt(px(16.0 + action_y))
-                                    .opacity(0.35 + 0.65 * p_action.clamp(0.0, 1.0))
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.5))
-                                            .text_color(rgba_hex(OUTLINE, 0.95))
-                                            .child("Press"),
-                                    )
-                                    .child(
-                                        div()
-                                            .px(px(8.0))
-                                            .py(px(3.0))
-                                            .rounded(px(7.0))
-                                            .bg(rgba_hex(SURFACE_CONTAINER_HIGH, 0.95))
-                                            .child(
-                                                div()
-                                                    .text_size(px(11.5))
-                                                    .text_color(rgba_hex(ON_SURFACE, 0.95))
-                                                    .child("N"),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(12.5))
-                                            .text_color(rgba_hex(OUTLINE, 0.95))
-                                            .child("to quick create an instance"),
-                                    ),
-                            ),
+                            .px(rem(32.0))
+                            .child(hero)
+                            .child(action_block),
                     )
-                    // Bottom Escape Hatch (+100ms stagger)
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap(px(11.0))
-                            .pb(px(26.0))
-                            .mt(px(bottom_y))
-                            .opacity(0.35 + 0.65 * p_bottom.clamp(0.0, 1.0))
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .text_color(rgba_hex(OUTLINE, 0.95))
-                                    .child("Escaping another launcher?"),
-                            )
-                            .child(m3_pill(
-                                "java-pill-import",
-                                &mut self.pill_import,
-                                |v: &mut JavaClientView| &mut v.pill_import,
-                                M3PillVariant::Outlined {
-                                    bg: 0x232B3A,
-                                    border: 0xFFFFFF,
-                                    fg: 0xEAEFFB,
-                                },
-                                None,
-                                44.0,
-                                now_ms,
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(9.0))
-                                    .child(ic_download(15.0, rgba_hex(ON_SURFACE, 0.92)))
-                                    .child(
-                                        div()
-                                            .text_size(px(13.5))
-                                            .text_color(rgba_hex(ON_SURFACE, 0.95))
-                                            .child("Import from launcher"),
-                                    ),
-                                |this, _window, cx| {
-                                    tracing::info!("Import from launcher clicked");
-                                    this.open_import_dialog(cx);
-                                },
-                                cx,
-                            )),
-                    ),
+                    .child(footer),
             )
             .into_any_element()
     }
 
-    fn render_discover(&mut self, now_ms: f64, cx: &mut Context<Self>) -> AnyElement {
-        let clock = (now_ms / 1000.0) as f32;
+    fn render_discover(
+        &mut self,
+        now_ms: f64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let search = self.ensure_discover_search(window, cx);
         let p = self.entrance_hero.sample(now_ms).clamp(0.0, 1.0);
-        let title = match self.selected_nav {
-            1 => "Discover",
-            2 => "Skins",
-            3 => "Gallery",
-            _ => "Servers",
-        };
-        let subtitle = match self.selected_nav {
-            1 => "Search mods, modpacks, and more...",
-            2 => "Manage your skin and cape.",
-            3 => "Screenshots and clips from your instances.",
-            _ => "Saved multiplayer servers.",
+        let view = cx.entity().downgrade();
+
+        let (title, subtitle, page_icon) = match self.selected_nav {
+            1 => ("Discover", "Search mods, modpacks, and more...", "explore"),
+            2 => ("Skins", "Manage your skin and cape.", "checkroom"),
+            3 => ("Gallery", "Screenshots and clips from your instances.", "photo_library"),
+            _ => ("Servers", "Saved multiplayer servers.", "dns"),
         };
 
-        let mut cards = div().flex().flex_row().gap(px(14.0));
-        for (i, label) in ["Modpacks", "Mods", "Resource packs"].iter().enumerate() {
-            let accent = match i {
-                0 => PRIMARY,
-                1 => TERTIARY,
-                _ => 0x9EE7C4,
-            };
-            cards = cards.child(
+        let header = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(rem(14.0))
+            .child(
                 div()
-                    .flex_1()
-                    .h(px(132.0))
-                    .rounded(px(24.0))
-                    .bg(rgba_hex(SURFACE_CONTAINER, 0.86))
-                    .border_1()
-                    .border_color(rgba_hex(0xFFFFFF, 0.06))
-                    .p(px(16.0))
+                    .size(rem(48.0))
+                    .rounded(px(16.0))
+                    .bg(color(ColorRole::SECONDARY_CONTAINER))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(role_icon(page_icon, 26.0, ColorRole::ON_SECONDARY_CONTAINER)),
+            )
+            .child(
+                div()
                     .flex()
                     .flex_col()
-                    .justify_between()
+                    .gap(rem(2.0))
                     .child(
-                        div()
-                            .w(px(40.0))
-                            .h(px(40.0))
-                            .rounded(px(14.0))
-                            .bg(rgba_hex(accent, 0.16))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                div()
-                                    .w(px(16.0))
-                                    .h(px(16.0))
-                                    .rounded(px(5.0))
-                                    .bg(rgba_hex(accent, 0.95)),
-                            ),
+                        m3_type(div(), TypeRole::HeadlineSmall)
+                            .text_color(color(ColorRole::ON_SURFACE))
+                            .child(title),
                     )
                     .child(
-                        div()
-                            .text_size(px(15.0))
-                            .text_color(rgba_hex(ON_SURFACE, 0.95))
-                            .child(*label),
+                        m3_type(div(), TypeRole::BodyMedium)
+                            .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                            .child(subtitle),
                     ),
             );
+
+        // M3 filter chips for the Discover categories.
+        let filters = ["All", "Modpacks", "Mods", "Resource packs"];
+        let mut filter_row = div().flex().flex_row().flex_wrap().gap(rem(8.0));
+        for (i, label) in filters.iter().enumerate() {
+            let selected = self.discover_filter == i;
+            let view_chip = view.clone();
+            filter_row = filter_row.child(
+                FilterChip::new(format!("java-discover-filter-{i}"), *label)
+                    .selected(selected)
+                    .on_toggle(move |_next, _window, cx| {
+                        let _ = view_chip.update(cx, |this, cx| {
+                            this.discover_filter = i;
+                            cx.notify();
+                        });
+                    }),
+            );
         }
+
+        // Tonal category cards rendered through MaterialCard.
+        let categories = [
+            ("Modpacks", "Curated collections of mods for a complete experience.", "inventory_2", ColorRole::PRIMARY_CONTAINER, ColorRole::ON_PRIMARY_CONTAINER),
+            ("Mods", "Individual modifications to change how the game plays.", "extension", ColorRole::TERTIARY_CONTAINER, ColorRole::ON_TERTIARY_CONTAINER),
+            ("Resource packs", "Textures, sounds, and visual overhauls for your world.", "palette", ColorRole::SECONDARY_CONTAINER, ColorRole::ON_SECONDARY_CONTAINER),
+        ];
+        let mut cards_row = div().flex().flex_row().gap(rem(14.0));
+        for (i, (name, desc, icon_name, container, on_container)) in
+            categories.into_iter().enumerate()
+        {
+            if self.discover_filter != 0 && self.discover_filter != i + 1 {
+                continue;
+            }
+            let card = MaterialCard::new(format!("java-discover-card-{i}"), CardVariant::Filled)
+                .rounded(px(24.0))
+                .h(px(190.0))
+                .child(
+                    div()
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .justify_between()
+                        .gap(rem(12.0))
+                        .p(rem(18.0))
+                        .child(
+                            div()
+                                .size(rem(46.0))
+                                .rounded(px(16.0))
+                                .bg(color(container))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(role_icon(icon_name, 24.0, on_container)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(rem(4.0))
+                                .child(
+                                    m3_type(div(), TypeRole::TitleLarge)
+                                        .text_color(color(ColorRole::ON_SURFACE))
+                                        .child(name),
+                                )
+                                .child(
+                                    m3_type(div(), TypeRole::BodyMedium)
+                                        .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                                        .child(desc),
+                                ),
+                        ),
+                );
+            cards_row = cards_row.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(card),
+            );
+        }
+
+        let search_bar = div().w_full().child(
+            SearchField::new(&search)
+                .id("java-discover-search-bar")
+                .leading(role_icon("search", 24.0, ColorRole::ON_SURFACE_VARIANT))
+                .field_style(SearchFieldStyle::Standard),
+        );
 
         div()
             .flex_1()
             .h_full()
             .relative()
             .overflow_hidden()
-            .bg(rgba_hex(SURFACE, 0.65))
-            .child(ambient_frost_backdrop(clock))
+            .bg(color(ColorRole::SURFACE))
             .child(
                 div()
                     .size_full()
                     .flex()
                     .flex_col()
-                    .px(px(34.0))
-                    .py(px(40.0))
-                    .gap(px(18.0))
+                    .px(rem(34.0))
+                    .py(rem(30.0))
+                    .gap(rem(18.0))
                     .child(
                         div()
-                            .text_size(px(32.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgba_hex(ON_SURFACE, 1.0))
-                            .child(title.to_string()),
+                            .opacity((0.35 + 0.65 * p).clamp(0.0, 1.0))
+                            .child(header),
                     )
+                    .child(search_bar)
+                    .child(filter_row)
                     .child(
                         div()
-                            .w_full()
-                            .h(px(48.0))
-                            .px(px(16.0))
-                            .rounded_full()
-                            .bg(rgba_hex(SURFACE_CONTAINER_HIGH, 0.85))
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(10.0))
-                            .child(
-                                div()
-                                    .text_size(px(15.0))
-                                    .text_color(rgba_hex(OUTLINE, 0.95))
-                                    .child(subtitle.to_string()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .mt(px(8.0))
-                            .opacity(0.35 + 0.65 * p)
-                            .child(cards),
+                            .mt(rem(4.0))
+                            .flex_1()
+                            .child(cards_row),
                     ),
             )
             .into_any_element()
     }
-
 }
 
 impl Render for JavaClientView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now_ms = self.start_time.elapsed().as_secs_f64() * 1000.0;
-        let _animating = self.tick_motions(now_ms);
+        let animating = self.tick_motions(now_ms);
+        if animating {
+            window.request_animation_frame();
+            cx.notify();
+        }
 
-        // Continuous Caelestia ambient drift; backdrop is optimized above.
-        window.request_animation_frame();
-        cx.notify();
+        let topbar = self.render_topbar(cx);
+        let rail = self.render_rail(cx);
+        let center = if self.selected_nav == 0 {
+            self.render_home(now_ms, cx)
+        } else {
+            self.render_discover(now_ms, window, cx)
+        };
 
-        let topbar = self.render_topbar(now_ms, cx);
-        let rail = self.render_rail(now_ms, cx);
-        let center = self.render_center(now_ms, cx);
-        let overlay = self.render_dialog_overlay(now_ms, window, cx);
+        let create_dialog = self.render_create_dialog(window, cx);
+        let import_dialog = self.render_import_dialog(window, cx);
 
-        let mut root = div()
+        div()
             .size_full()
             .relative()
             .overflow_hidden()
-            .bg(rgba_hex(SURFACE_DIM, 1.0))
+            .bg(color(ColorRole::SURFACE))
             .child(
                 div()
                     .size_full()
@@ -1503,15 +707,14 @@ impl Render for JavaClientView {
                     .child(
                         div()
                             .flex_1()
+                            .min_h_0()
                             .flex()
                             .flex_row()
                             .child(rail)
                             .child(center),
                     ),
-            );
-        if let Some(overlay) = overlay {
-            root = root.child(overlay);
-        }
-        root
+            )
+            .child(create_dialog)
+            .child(import_dialog)
     }
 }
