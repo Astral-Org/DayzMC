@@ -63,18 +63,6 @@ cargo run --release
 
 ---
 
-## Contributors
-
-Thanks to everyone who has helped build and improve **DayzMC**!
-
-<div align="center">
-
-[![DayzMC Contributors](https://contrib.rocks/image?repo=Astral-Org/DayzMC)](https://github.com/Astral-Org/DayzMC/graphs/contributors)
-
-</div>
-
----
-
 ## Star History
 
 If you enjoy using **DayzMC**, consider giving the repository a star to support the project!
