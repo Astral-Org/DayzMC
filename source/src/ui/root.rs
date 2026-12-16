@@ -39,6 +39,7 @@ pub struct RootView {
     splash_started: std::time::Instant,
     splash_icon_primed: bool,
     splash_content_primed: bool,
+    last_frame_time: std::time::Instant,
 }
 
 impl RootView {
@@ -60,6 +61,7 @@ impl RootView {
             splash_started: std::time::Instant::now(),
             splash_icon_primed: false,
             splash_content_primed: false,
+            last_frame_time: std::time::Instant::now(),
         }
     }
 
@@ -108,6 +110,12 @@ impl RootView {
 
 impl Render for RootView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let frame_now = std::time::Instant::now();
+        let dt = frame_now
+            .duration_since(self.last_frame_time)
+            .as_secs_f32();
+        self.last_frame_time = frame_now;
+
         if self.splash_active {
             let now_ms = self.splash_started.elapsed().as_secs_f64() * 1000.0;
 
@@ -205,7 +213,7 @@ impl Render for RootView {
         }
 
         if self.transitioning {
-            self.transition_timer -= 0.016;
+            self.transition_timer -= dt;
             if self.transition_timer <= 0.0 {
                 self.transitioning = false;
                 self.morph_id = None;

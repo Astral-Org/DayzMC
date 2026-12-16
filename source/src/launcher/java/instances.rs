@@ -19,6 +19,12 @@ pub struct InstanceConfig {
     #[serde(default)]
     pub icon_seed: u32,
     #[serde(default)]
+    pub icon_bg: Option<String>,
+    #[serde(default)]
+    pub icon_symbol: Option<String>,
+    #[serde(default)]
+    pub icon_image: Option<String>,
+    #[serde(default)]
     pub modpack_file: Option<String>,
     #[serde(default)]
     pub imported_from: Option<String>,
@@ -46,6 +52,9 @@ impl InstanceConfig {
             game_version: game_version.into(),
             loader_version: loader_version.into(),
             icon_seed,
+            icon_bg: None,
+            icon_symbol: None,
+            icon_image: None,
             modpack_file: None,
             imported_from: None,
             created_at: chrono::Utc::now().to_rfc3339(),

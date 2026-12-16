@@ -106,6 +106,7 @@ pub struct ModeSelectView {
     rust_btn_pill: M3PillState,
     java_btn_pill: M3PillState,
     start_time: std::time::Instant,
+    last_frame_time: std::time::Instant,
 }
 
 impl ModeSelectView {
@@ -124,12 +125,19 @@ impl ModeSelectView {
             rust_btn_pill: M3PillState::new(0.0),
             java_btn_pill: M3PillState::new(0.0),
             start_time: std::time::Instant::now(),
+            last_frame_time: std::time::Instant::now(),
         }
     }
 }
 
 impl Render for ModeSelectView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let frame_now = std::time::Instant::now();
+        let dt = frame_now
+            .duration_since(self.last_frame_time)
+            .as_secs_f32();
+        self.last_frame_time = frame_now;
+
         let vp = window.viewport_size();
         let vp_w: f32 = vp.width.into();
         let vp_h: f32 = vp.height.into();
@@ -148,7 +156,7 @@ impl Render for ModeSelectView {
 
         // Hover derived from cursor x.
         if self.has_mouse_moved {
-            self.mouse_idle_secs += 0.016;
+            self.mouse_idle_secs += dt;
         }
         let active = self.has_mouse_moved && self.mouse_idle_secs < 3.0;
         let rust_hovered = active && self.cursor_x < vp_w * 0.5;
@@ -178,7 +186,7 @@ impl Render for ModeSelectView {
             || (java_lift - if java_hovered { 1.0 } else { 0.0 }).abs() > 0.002
             || pills_unsettled
             || (p_raw - 1.0).abs() > 0.002;
-        if settling || (self.has_mouse_moved && self.mouse_idle_secs < 3.05) {
+        if settling {
             window.request_animation_frame();
             cx.notify();
         }

@@ -27,6 +27,8 @@ pub struct MicrosoftLogin {
     rx: Option<mpsc::Receiver<(u64, String)>>,
     generation: u64,
     code_anim: f32,
+    last_frame_time: std::time::Instant,
+    started: bool,
 }
 
 impl MicrosoftLogin {
@@ -43,6 +45,8 @@ impl MicrosoftLogin {
             rx: None,
             generation: 0,
             code_anim: 0.0,
+            last_frame_time: std::time::Instant::now(),
+            started: false,
         }
     }
 
@@ -212,42 +216,21 @@ impl MicrosoftLogin {
 }
 
 impl Render for MicrosoftLogin {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.user_code.is_none() && !self.is_polling && self.rx.is_none() {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let frame_now = std::time::Instant::now();
+        let dt = frame_now
+            .duration_since(self.last_frame_time)
+            .as_secs_f32();
+        self.last_frame_time = frame_now;
+
+        if !self.started {
+            self.started = true;
             self.start_auth(cx);
         }
 
-        let mut updated = false;
-        if let Some(rx) = &self.rx {
-            while let Ok((gen, msg)) = rx.try_recv() {
-                if gen != self.generation {
-                    continue;
-                }
-                updated = true;
-                if msg.starts_with("CODE:") {
-                    let parts: Vec<&str> = msg.split(':').collect();
-                    if parts.len() >= 3 {
-                        self.user_code = Some(parts[1].to_string());
-                        self.verification_uri = Some(parts[2].to_string());
-                        self.status_msg =
-                            "Waiting for Microsoft... the window goes on by itself.".into();
-                        self.is_polling = true;
-                        self.code_anim = 0.0;
-                    }
-                } else if msg.starts_with("STATUS:") {
-                    self.status_msg = msg["STATUS:".len()..].to_string();
-                    self.is_polling = false;
-                }
-            }
-        }
-
-        if self.is_polling || updated {
-            cx.notify();
-        }
-
         if self.user_code.is_some() && self.code_anim < 1.0 {
-            self.code_anim = (self.code_anim + 0.08).min(1.0);
-            cx.notify();
+            self.code_anim = (self.code_anim + dt * 5.0).min(1.0);
+            window.request_animation_frame();
         }
         let reveal = 1.0 - (1.0 - self.code_anim).powi(3);
         let code_slide = 10.0 * (1.0 - reveal);

@@ -20,7 +20,7 @@ impl OfflineLogin {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let username = cx.new(|cx| InputState::new(window, cx));
+        let username = cx.new(|cx| InputState::new(window, cx).placeholder("Player"));
         Self {
             parent,
             username,
@@ -92,8 +92,6 @@ impl Render for OfflineLogin {
                     div().w_full().child(
                         TextField::new("username", &self.username)
                             .w_full()
-                            .label("Username")
-                            .placeholder("Player")
                             .variant(TextFieldVariant::Outlined),
                     ),
                 ),

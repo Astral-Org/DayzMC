@@ -55,6 +55,7 @@ pub struct LoginView {
     btn_ms_pill: M3PillState,
     btn_offline_pill: M3PillState,
     btn_notnow_pill: M3PillState,
+    last_frame_time: Instant,
 }
 
 impl LoginView {
@@ -74,6 +75,7 @@ impl LoginView {
             btn_ms_pill: M3PillState::new(0.0),
             btn_offline_pill: M3PillState::new(0.0),
             btn_notnow_pill: M3PillState::new(0.0),
+            last_frame_time: Instant::now(),
         }
     }
 
@@ -251,6 +253,10 @@ fn lerp_rgba(a: Rgba, b: Rgba, t: f32) -> Rgba {
 
 impl Render for LoginView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let frame_now = Instant::now();
+        let dt = frame_now.duration_since(self.last_frame_time).as_secs_f32();
+        self.last_frame_time = frame_now;
+
         let now_ms = self.start_time.elapsed().as_secs_f64() * 1000.0;
         let pills_unsettled = self.btn_ms_pill.tick(now_ms)
             || self.btn_offline_pill.tick(now_ms)
@@ -263,7 +269,7 @@ impl Render for LoginView {
         // Advance / finish the transition timer.
         if self.transitioning {
             window.request_animation_frame();
-            self.transition_timer -= 0.016;
+            self.transition_timer -= dt;
             if self.transition_timer <= 0.0 {
                 self.transitioning = false;
                 self.morph_id = None;

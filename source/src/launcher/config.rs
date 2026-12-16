@@ -56,6 +56,16 @@ pub fn assets_download_dir() -> Result<PathBuf> {
     Ok(assets_dir()?.join("download"))
 }
 
+/// `.../dayz-mc/launcher/html` — fetched catalog/version JSON caches.
+pub fn html_dir() -> Result<PathBuf> {
+    Ok(launcher_root()?.join("html"))
+}
+
+/// `.../dayz-mc/launcher/html/icons` — cached remote project icons.
+pub fn icons_cache_dir() -> Result<PathBuf> {
+    Ok(html_dir()?.join("icons"))
+}
+
 /// Create every launcher directory (instances, shared assets, jar download root).
 pub fn ensure_layout() -> Result<()> {
     for dir in [
@@ -64,6 +74,7 @@ pub fn ensure_layout() -> Result<()> {
         assets_indexes_dir()?,
         assets_objects_dir()?,
         assets_download_dir()?,
+        html_dir()?,
     ] {
         std::fs::create_dir_all(&dir)?;
     }
