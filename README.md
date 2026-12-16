@@ -1,6 +1,6 @@
 <div align="center">
 
-<img width="640" alt="DayzMC Banner" src="https://github.com" />
+<img width="640" alt="DayzMC Banner" src="https://github.com/user-attachments/assets/71d6f95c-753b-4325-8956-d0eb0f9d9999" />
 
 # DayzMC
 
@@ -10,9 +10,9 @@
 [![GitHub Forks](https://shields.io)](https://github.com)
 [![GitHub Issues](https://shields.io)](https://github.com)
 [![License](https://shields.io)](https://github.com)
-[![Discord](https://shields.io)](https://discord.gg)
+[![Discord](https://shields.io)](https://discord.gg/VKNT9GPxPr)
 
-[Report Bug](https://github.com) · [Request Feature](https://github.com) · [Join Community](https://discord.gg)
+[Report Bug](https://github.com) · [Request Feature](https://github.com) · [Join Community](https://discord.gg/VKNT9GPxPr)
 
 </div>
 
@@ -33,11 +33,34 @@ Have questions, want to share feedback, or looking to follow development updates
 
 <div align="center">
 
-<a href="https://discord.gg">
+<a href="https://discord.gg/VKNT9GPxPr">
   <img src="https://shields.io" alt="Join DayzMC Discord" height="40" />
 </a>
 
 </div>
+
+---
+
+## Getting Started
+
+### Prerequisites
+* **Rust** (latest stable toolchain via `rustup`)
+* **Java Development Kit (JDK)** 17 or 21 (for running modern Minecraft versions)
+* **Git**
+
+### Building from Source
+
+```bash
+# 1. Clone the repository
+git clone https://github.com
+cd DayzMC
+
+# 2. Navigate to the source directory
+cd source
+
+# 3. Build and run the launcher
+cargo run --release
+```
 
 ---
 
