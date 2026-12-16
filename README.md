@@ -1,6 +1,6 @@
 <div align="center">
 
-<img width="640" alt="DayzMC Banner" src="https://github.com/user-attachments/assets/71d6f95c-753b-4325-8956-d0eb0f9d9999" />
+<img width="640" alt="DayzMC Banner" src="https://github.com" />
 
 # DayzMC
 
@@ -10,9 +10,9 @@
 [![GitHub Forks](https://shields.io)](https://github.com)
 [![GitHub Issues](https://shields.io)](https://github.com)
 [![License](https://shields.io)](https://github.com)
-[![Discord](https://shields.io)](https://discord.gg/VKNT9GPxPr)
+[![Discord](https://shields.io)](https://discord.gg)
 
-[Report Bug](https://github.com) · [Request Feature](https://github.com) · [Join Community](https://discord.gg/VKNT9GPxPr)
+[Report Bug](https://github.com) · [Request Feature](https://github.com) · [Join Community](https://discord.gg)
 
 </div>
 
@@ -23,7 +23,7 @@
 | Feature | Description |
 | :--- | :--- |
 | **Material UI 3 Design** | Clean, adaptive, and responsive interface following Material You guidelines. |
-| **Dual Rust & Java Modes** | Switch seamlessly between native Rust-based Minecraft and traditional Java Edition|
+| **Dual Rust & Java Modes** | Switch seamlessly between native Rust-based Minecraft and traditional Java Edition in one launcher. |
 
 ---
 
@@ -33,34 +33,11 @@ Have questions, want to share feedback, or looking to follow development updates
 
 <div align="center">
 
-<a href="https://discord.gg/VKNT9GPxPr">
-  <img src="https://switchblade.xyz" alt="Join DayzMC Discord" />
+<a href="https://discord.gg">
+  <img src="https://shields.io" alt="Join DayzMC Discord" height="40" />
 </a>
 
 </div>
-
----
-
-## Getting Started
-
-### Prerequisites
-* **Rust** (latest stable toolchain via `rustup`)
-* **Java Development Kit (JDK)** 17 or 21 (for running modern Minecraft versions)
-* **Git**
-
-### Building from Source
-
-```bash
-# Clone the repository
-git clone https://github.com
-cd DayzMC
-
-# Navigate to the source directory
-cd source
-
-# Build and run the launcher
-cargo run --release
-```
 
 ---
 
@@ -96,6 +73,6 @@ If you enjoy using **DayzMC**, consider giving the repository a star to support 
 
 ---
 
-## 📄 License
+## License
 
 Distributed under the **GNU General Public License v3.0**. See [`LICENSE`](https://github.com) for more information.
