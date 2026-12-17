@@ -1,3 +1,4 @@
+#![recursion_limit = "1024"]
 //! DazyMC launcher entry point.
 //!
 //! Log format: `[HH:MM:SS] [LEVEL] [module] : message`

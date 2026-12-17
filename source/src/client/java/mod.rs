@@ -27,8 +27,10 @@ use crate::ui::root::RootView;
 use std::ops::Range;
 
 mod dialogs;
+mod skin3d;
 mod skins;
 use dialogs::JavaDialogs;
+use skin3d::SkinTexture;
 use skins::SkinState;
 
 // QoL: the Home page hint says "Press N to quick create an instance".
@@ -1038,7 +1040,9 @@ impl JavaClientView {
         if self.tick_dialogs(now_ms) {
             animating = true;
         }
-        if self.skin_state.is_animating(now_ms) {
+        // The 3D skin preview's idle spin only ticks while the Skins tab is
+        // visible — no animation frames are burned on other tabs.
+        if self.selected_nav == 2 && self.skin_state.is_animating(now_ms) {
             animating = true;
         }
         if now_ms < self.content_anim_end() {

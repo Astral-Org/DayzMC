@@ -19,6 +19,7 @@ pub(super) struct SkinPreset {
     pub accent: u32,
 }
 
+
 pub(super) const SKIN_PRESETS: [SkinPreset; 8] = [
     SkinPreset { name: "Steve", hair: 0x3B2A1E, skin: 0xC9946A, shirt: 0x2CB5A8, pants: 0x3F3C9B, shoes: 0x5B5B5B, accent: 0x4DD0C4 },
     SkinPreset { name: "Alex", hair: 0xD9792B, skin: 0xF3C7A5, shirt: 0x8BBF62, pants: 0x6E4A2F, shoes: 0x8E8E8E, accent: 0xA6E07C },
@@ -46,8 +47,22 @@ pub(super) struct SkinState {
     pub selection: SkinSelection,
     pub saved: Vec<SavedSkin>,
     pub preview_t: M3Motion,
-    pub spinning: bool,
-    pub spin_start_ms: f64,
+    /// 3D preview: turntable yaw (degrees).
+    pub preview_yaw: f32,
+    /// 3D preview: vertical tilt (degrees, positive looks down).
+    pub preview_pitch: f32,
+    /// 3D preview: zoom multiplier.
+    pub preview_zoom: f32,
+    /// Pointer position of the last drag frame, while dragging.
+    pub drag_last: Option<(f32, f32)>,
+    /// Idle spin resumes a few seconds after the last interaction.
+    pub last_interaction_ms: f64,
+    /// Decoded texture of the current selection (cache keyed by selection).
+    pub texture: Option<SkinTexture>,
+    pub texture_key: Option<(SkinSelection, u64)>,
+    /// Rendered frame cache; re-rendered only when the view bucket changes.
+    pub frame: Option<Arc<RenderImage>>,
+    pub frame_key: (u64, i32, i32, i32),
     pub generation: u64,
 }
 
@@ -57,8 +72,15 @@ impl SkinState {
             selection: SkinSelection::Preset(0),
             saved: Vec::new(),
             preview_t: M3Motion::spatial(1.0, now_ms),
-            spinning: false,
-            spin_start_ms: 0.0,
+            preview_yaw: 18.0,
+            preview_pitch: 6.0,
+            preview_zoom: 1.0,
+            drag_last: None,
+            last_interaction_ms: 0.0,
+            texture: None,
+            texture_key: None,
+            frame: None,
+            frame_key: (u64::MAX, 0, 0, 0),
             generation: 0,
         }
     }
@@ -72,28 +94,62 @@ impl SkinState {
         }
     }
 
+    /// Advance the idle turntable spin. Returns true while animating.
     pub fn is_animating(&mut self, now_ms: f64) -> bool {
         let _ = self.preview_t.sample(now_ms);
-        if self.spinning && now_ms - self.spin_start_ms > 1200.0 {
-            self.spinning = false;
+        if self.drag_last.is_none() && now_ms - self.last_interaction_ms > 4000.0 {
+            // Gentle idle spin: ~16 deg/s. The frame cache re-renders at
+            // ~6 fps worth of angle change, so this stays cheap.
+            self.preview_yaw = (self.preview_yaw + 0.27) % 360.0;
+            return true;
         }
-        self.preview_t.unsettled || self.spinning
+        self.preview_t.unsettled || self.drag_last.is_some()
     }
 
-    fn spin_offset(&self, now_ms: f64) -> (f32, f32) {
-        if !self.spinning {
-            return (0.0, 1.0);
+    /// Resolve the texture for the current selection (cached by selection).
+    pub fn texture_for_selection(&mut self) -> Option<&SkinTexture> {
+        let key = (self.selection, self.generation);
+        if self.texture_key != Some(key) {
+            let tex = match self.selection {
+                SkinSelection::Preset(i) => {
+                    Some(SkinTexture::from_preset(&SKIN_PRESETS[i.min(SKIN_PRESETS.len() - 1)]))
+                }
+                SkinSelection::Saved(i) => self
+                    .saved
+                    .get(i)
+                    .and_then(|s| SkinTexture::from_png(&s.path)),
+            };
+            self.texture = tex;
+            self.texture_key = Some(key);
         }
-        let t = ((now_ms - self.spin_start_ms) / 1200.0).clamp(0.0, 1.0);
-        if t >= 1.0 {
-            return (0.0, 1.0);
+        self.texture.as_ref()
+    }
+
+    /// Render (or reuse) the 3D frame for the current view angles. Angles are
+    /// bucketed so tiny changes do not re-rasterize.
+    pub fn frame_for_view(&mut self) -> Option<Arc<RenderImage>> {
+        let yaw_bucket = (self.preview_yaw / 2.5).round() as i32;
+        let pitch_bucket = (self.preview_pitch / 2.5).round() as i32;
+        let zoom_bucket = (self.preview_zoom * 8.0).round() as i32;
+        let key = (self.generation, yaw_bucket, pitch_bucket, zoom_bucket);
+        if self.frame_key != key || self.frame.is_none() {
+            // Make sure the texture cache is populated (ends the &mut borrow).
+            self.texture_for_selection()?;
+            let yaw = self.preview_yaw;
+            let pitch = self.preview_pitch;
+            let zoom = self.preview_zoom;
+            let frame = {
+                let tex = self.texture.as_ref()?;
+                skin3d::render_player(tex, yaw, pitch, zoom)
+            };
+            self.frame = Some(frame);
+            self.frame_key = key;
         }
-        let fade = 1.0 - t;
-        let angle = t * std::f64::consts::TAU;
-        (
-            (angle.sin() * 11.0 * fade) as f32,
-            (1.0 - 0.12 * angle.cos().abs() * fade) as f32,
-        )
+        self.frame.clone()
+    }
+
+    pub(super) fn note_interaction(&mut self, now_ms: f64) {
+        self.last_interaction_ms = now_ms;
     }
 }
 
@@ -376,39 +432,22 @@ impl JavaClientView {
         let now = self.now_ms();
         let _ = self.skin_state.is_animating(now);
         let preview_p = self.skin_state.preview_t.sample(now_ms).clamp(0.0, 1.0);
-        let (spin_x, spin_scale) = self.skin_state.spin_offset(now_ms);
         let selection = self.skin_state.selection;
         let view = cx.entity().downgrade();
 
-        // Left: large live preview.
-        let preview_figure = match selection {
-            SkinSelection::Preset(i) => {
-                let preset = SKIN_PRESETS[i.min(SKIN_PRESETS.len() - 1)];
-                div()
-                    .w(px(8.0 * 5.2 * spin_scale))
-                    .h(px(32.0 * 5.2 * spin_scale))
-                    .child(blocky_avatar(&preset, 5.2 * spin_scale))
-                    .into_any_element()
-            }
-            SkinSelection::Saved(i) => {
-                if let Some(skin) = self.skin_state.saved.get(i) {
-                    img(skin.path.clone())
-                        .w(px(160.0))
-                        .h(px(240.0))
-                        .object_fit(ObjectFit::Contain)
-                        .with_fallback(|| {
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(role_icon("person", 64.0, ColorRole::ON_SURFACE_VARIANT))
-                                .into_any_element()
-                        })
-                        .into_any_element()
-                } else {
-                    div().into_any_element()
-                }
-            }
+        // Left: large 3D preview (software-rendered player with the selected
+        // skin applied — drag to rotate, scroll to zoom).
+        let preview_figure: AnyElement = match self.skin_state.frame_for_view() {
+            Some(frame) => img(ImageSource::Render(frame))
+                .w(px(132.0))
+                .h(px(288.0))
+                .into_any_element(),
+            None => div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(role_icon("person", 64.0, ColorRole::ON_SURFACE_VARIANT))
+                .into_any_element(),
         };
 
         let selected_name = match selection {
@@ -437,7 +476,9 @@ impl JavaClientView {
                     .items_center()
                     .gap(rem(10.0))
                     .child(
+                        // 3D stage: drag to rotate, scroll to zoom.
                         div()
+                            .id("java-skin-3d-stage")
                             .w(px(260.0))
                             .h(px(360.0))
                             .rounded(px(36.0))
@@ -446,9 +487,52 @@ impl JavaClientView {
                             .items_center()
                             .justify_center()
                             .overflow_hidden()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                    this.skin_state.drag_last =
+                                        Some((f32::from(ev.position.x), f32::from(ev.position.y)));
+                                    this.skin_state.note_interaction(this.now_ms());
+                                    cx.notify();
+                                }),
+                            )
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                                    this.skin_state.drag_last = None;
+                                    this.skin_state.note_interaction(this.now_ms());
+                                    cx.notify();
+                                }),
+                            )
+                            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                                if let Some((lx, ly)) = this.skin_state.drag_last {
+                                    let dx = f32::from(ev.position.x) - lx;
+                                    let dy = f32::from(ev.position.y) - ly;
+                                    let yaw =
+                                        (this.skin_state.preview_yaw + dx * 0.6) % 360.0;
+                                    let pitch = (this.skin_state.preview_pitch - dy * 0.4)
+                                        .clamp(-30.0, 45.0);
+                                    this.skin_state.preview_yaw = yaw;
+                                    this.skin_state.preview_pitch = pitch;
+                                    this.skin_state.drag_last =
+                                        Some((f32::from(ev.position.x), f32::from(ev.position.y)));
+                                    this.skin_state.note_interaction(this.now_ms());
+                                    cx.notify();
+                                }
+                            }))
+                            .on_scroll(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| {
+                                let dy = f32::from(ev.delta.pixel_delta(px(20.0)).y);
+                                if dy.abs() > f32::EPSILON {
+                                    let zoom = (this.skin_state.preview_zoom
+                                        + dy.signum() * -0.08)
+                                        .clamp(0.6, 1.8);
+                                    this.skin_state.preview_zoom = zoom;
+                                    this.skin_state.note_interaction(this.now_ms());
+                                    cx.notify();
+                                }
+                            }))
                             .child(
                                 div()
-                                    .ml(px(spin_x))
                                     .mt(px(8.0 * (1.0 - preview_p)))
                                     .opacity((0.25 + 0.75 * preview_p).clamp(0.0, 1.0))
                                     .child(preview_figure),
@@ -467,16 +551,9 @@ impl JavaClientView {
                     .items_center()
                     .gap(rem(8.0))
                     .child(
-                        material_button("java-skin-spin", ButtonVariant::Text)
-                            .button_size(ButtonSize::Small)
-                            .icon(button_icon("sync"))
-                            .child("Drag or click to rotate")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let now = this.now_ms();
-                                this.skin_state.spinning = true;
-                                this.skin_state.spin_start_ms = now;
-                                cx.notify();
-                            })),
+                        m3_type(div(), TypeRole::BodySmall)
+                            .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                            .child("Drag to rotate · scroll to zoom"),
                     )
                     .child(
                         material_button("java-skin-edit", ButtonVariant::Tonal)
@@ -484,16 +561,15 @@ impl JavaClientView {
                             .icon(button_icon("edit"))
                             .child("Edit skin")
                             .on_click(cx.listener(|this, _, _, cx| {
+                                // Cycle through the default skins; a saved skin
+                                // keeps its 3D preview while editing.
                                 let now = this.now_ms();
                                 if let SkinSelection::Preset(i) = this.skin_state.selection {
                                     let next = (i + 1) % SKIN_PRESETS.len();
                                     this.skin_state
                                         .select(SkinSelection::Preset(next), now);
-                                } else {
-                                    this.skin_state.spinning = true;
-                                    this.skin_state.spin_start_ms = now;
+                                    cx.notify();
                                 }
-                                cx.notify();
                             })),
                     ),
             );
