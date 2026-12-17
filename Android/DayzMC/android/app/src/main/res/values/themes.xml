@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Platform-level theme only; the real Material 3 theming is done in
+         Compose (ui/theme/Theme.kt) with the palette ported from
+         source/src/client/java/mod.rs on desktop. -->
+    <style name="Theme.DayzMC" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/dayz_surface</item>
+        <item name="android:statusBarColor">@color/dayz_surface</item>
+        <item name="android:navigationBarColor">@color/dayz_surface</item>
+    </style>
+</resources>

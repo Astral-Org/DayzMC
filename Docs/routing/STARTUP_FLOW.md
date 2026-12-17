@@ -26,11 +26,18 @@ else                                                -> Main Dashboard
 3. Set `LOGINSCREEN_SKIPPED="1"`.
 4. Navigate to Engine Select.
 
-### After Offline login succeeds
-1. Save account to `Users/login_session.json` (`user_offline`).
-2. Save active session to `Users/stored_session.json`.
-3. Set `LOGINSCREEN_SKIPPED="1"`.
-4. Navigate to Engine Select.
+### Offline mode (desktop + Android, commit 17.12.26/15+)
+The login page no longer offers an offline entry point. Offline mode lives in
+the Java client's **Account dialog** (top-bar account button) and is only
+visible after a Microsoft account exists in `Users/login_session.json`:
+
+1. Sign in with Microsoft once (or click "Not now" and sign in later).
+2. Account dialog → "Offline mode" → username → **Play offline**.
+3. Saves the offline profile to `Users/login_session.json` (`user_offline`)
+   and the active session to `Users/stored_session.json`.
+
+Until a Microsoft account exists, the Account dialog shows offline mode as
+locked.
 
 ### When user clicks "Not now" on Login
 1. Set `LOGINSCREEN_SKIPPED="1"`.

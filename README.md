@@ -81,6 +81,21 @@ If you enjoy using **DayzMC**, consider giving the repository a star to support 
 
 ---
 
+## Android ports
+
+DayzMC's Android places live in this repository (merged from the former
+[Astral-Ports](https://github.com/Astral-Org/Astral-Ports) repo):
+
+| Port | Path | What it is | CI APK |
+| :--- | :--- | :--- | :--- |
+| DayzMC | [`Android/DayzMC/`](Android/DayzMC/README.md) | Jetpack Compose / Material 3 port of this launcher (Microsoft auth, Discover, instances, skins) | `android-build` → `DayzMC-debug-apk` |
+| Horizon | [`Android/Horizon/`](Android/Horizon/README.md) | Horizon — the Rust reimplementation of Minecraft: Java Edition — on Android (NativeActivity + Vulkan + touch controls), vendored from [10yukine/meridian](https://github.com/10yukine/meridian) | `horizon-android-build` → `Horizon-debug-apk` |
+
+The Engine Select *"Rust engine"* card is reserved to drive the Horizon port;
+both ports share the same data-folder formats where applicable.
+
+---
+
 ## License
 
 Distributed under the **GNU General Public License v3.0**. See [`LICENSE`](https://github.com/Astral-Org/DayzMC/blob/main/LICENSE) information.

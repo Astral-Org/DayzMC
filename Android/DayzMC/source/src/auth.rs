@@ -1,0 +1,292 @@
+//! Minecraft authentication via Microsoft OAuth 2.0 Device-Code Flow.
+//!
+//! Copyright (C) <year>  <Your Name>
+//!
+//! This program is free software: you can redistribute it and/or modify
+//! it under the terms of the GNU General Public License as published by
+//! the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::time::Duration;
+use tokio::time::sleep;
+
+const CLIENT_ID: &str = "f74a930e-d3ad-4aa5-89ce-d04a0b1f9539";
+const SCOPE: &str = "XboxLive.signin offline_access";
+
+#[derive(Debug, Deserialize)]
+pub struct DeviceCodeResponse {
+    pub device_code: String,
+    pub user_code: String,
+    pub verification_uri: String,
+    pub expires_in: u64,
+    pub interval: u64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MsTokenResponse {
+    pub access_token: String,
+    pub refresh_token: Option<String>,
+    pub expires_in: u64,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone)]
+pub struct MinecraftProfile {
+    pub id: String,
+    pub name: String,
+    pub skins: Vec<serde_json::Value>,
+    pub capes: Vec<serde_json::Value>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct AuthSession {
+    pub mc_access_token: String,
+    pub ms_refresh_token: String,
+    pub username: String,
+    pub uuid: String,
+    pub expires_at: i64,
+}
+
+pub async fn request_device_code() -> Result<DeviceCodeResponse> {
+    let client = reqwest::Client::new();
+    let params = [
+        ("client_id", CLIENT_ID),
+        ("scope", SCOPE),
+    ];
+    
+    let res = client
+        .post("https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode")
+        .form(&params)
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<DeviceCodeResponse>()
+        .await?;
+        
+    Ok(res)
+}
+
+pub async fn poll_for_token(
+    device_code: &str,
+    mut interval: u64,
+    expires_in: u64,
+) -> Result<MsTokenResponse> {
+    let client = reqwest::Client::new();
+    let start = std::time::Instant::now();
+    
+    loop {
+        if start.elapsed().as_secs() > expires_in {
+            bail!("Authentication timed out.");
+        }
+        
+        sleep(Duration::from_secs(interval)).await;
+        
+        let params = [
+            ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+            ("client_id", CLIENT_ID),
+            ("device_code", device_code),
+        ];
+        
+        let res = client
+            .post("https://login.microsoftonline.com/consumers/oauth2/v2.0/token")
+            .form(&params)
+            .send()
+            .await?;
+            
+        if res.status().is_success() {
+            let token = res.json::<MsTokenResponse>().await?;
+            return Ok(token);
+        }
+        
+        let err_json: serde_json::Value = res.json().await.unwrap_or_default();
+        let err = err_json["error"].as_str().unwrap_or("unknown_error");
+        
+        match err {
+            "authorization_pending" => continue,
+            "slow_down" => interval += 5,
+            "expired_token" => bail!("Device code expired. Please try again."),
+            "authorization_declined" => bail!("Authentication declined."),
+            _ => bail!("Failed to authenticate: {}", err),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct XblResponse {
+    #[serde(rename = "Token")]
+    token: String,
+    #[serde(rename = "DisplayClaims")]
+    display_claims: XblClaims,
+}
+
+#[derive(Deserialize)]
+struct XblClaims {
+    xui: Vec<XuiClaim>,
+}
+
+#[derive(Deserialize)]
+struct XuiClaim {
+    uhs: String,
+}
+
+pub async fn authenticate_xbl(ms_access_token: &str) -> Result<(String, String)> {
+    let client = reqwest::Client::new();
+    let body = serde_json::json!({
+        "Properties": {
+            "AuthMethod": "RPS",
+            "SiteName": "user.auth.xboxlive.com",
+            "RpsTicket": format!("d={}", ms_access_token)
+        },
+        "RelyingParty": "http://auth.xboxlive.com",
+        "TokenType": "JWT"
+    });
+
+    let res = client
+        .post("https://user.auth.xboxlive.com/user/authenticate")
+        .json(&body)
+        .send()
+        .await?;
+
+    if !res.status().is_success() {
+        let status = res.status();
+        let body_text = res.text().await.unwrap_or_default();
+        tracing::error!("XBL HTTP {} body: {}", status, body_text);
+        bail!("XBL HTTP {} body: {}", status, body_text);
+    }
+
+    let res = res.json::<XblResponse>().await?;
+        
+    let uhs = res.display_claims.xui.first().context("No UHS found")?.uhs.clone();
+    Ok((res.token, uhs))
+}
+
+#[derive(Deserialize)]
+struct XstsResponse {
+    #[serde(rename = "Token")]
+    token: String,
+}
+
+pub async fn authenticate_xsts(xbl_token: &str) -> Result<String> {
+    let client = reqwest::Client::new();
+    let body = serde_json::json!({
+        "Properties": {
+            "SandboxId": "RETAIL",
+            "UserTokens": [xbl_token]
+        },
+        "RelyingParty": "rp://api.minecraftservices.com/",
+        "TokenType": "JWT"
+    });
+
+    let res = client
+        .post("https://xsts.auth.xboxlive.com/xsts/authorize")
+        .json(&body)
+        .send()
+        .await?;
+        
+    if res.status().is_success() {
+        let data = res.json::<XstsResponse>().await?;
+        return Ok(data.token);
+    }
+
+    let err_json: serde_json::Value = res.json().await.unwrap_or_default();
+    let xerr = err_json["XErr"].as_u64().unwrap_or(0);
+    
+    match xerr {
+        2148916233 => bail!("You do not have an Xbox account."),
+        2148916238 => bail!("Your account is a child account and requires parental consent."),
+        _ => bail!("XSTS Authentication failed. XErr: {}", xerr),
+    }
+}
+
+#[derive(Deserialize)]
+struct McTokenResponse {
+    access_token: String,
+}
+
+pub async fn authenticate_minecraft(uhs: &str, xsts_token: &str) -> Result<String> {
+    let client = reqwest::Client::new();
+    let body = serde_json::json!({
+        "identityToken": format!("XBL3.0 x={};{}", uhs, xsts_token)
+    });
+
+    let res = client
+        .post("https://api.minecraftservices.com/authentication/login_with_xbox")
+        .json(&body)
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<McTokenResponse>()
+        .await?;
+        
+    Ok(res.access_token)
+}
+
+pub async fn get_minecraft_profile(mc_access_token: &str) -> Result<MinecraftProfile> {
+    let client = reqwest::Client::new();
+    let res = client
+        .get("https://api.minecraftservices.com/minecraft/profile")
+        .bearer_auth(mc_access_token)
+        .send()
+        .await?;
+
+    if res.status() == reqwest::StatusCode::NOT_FOUND {
+        bail!("Game ownership not found. You do not own Minecraft: Java Edition.");
+    }
+
+    let profile = res
+        .error_for_status()?
+        .json::<MinecraftProfile>()
+        .await?;
+        
+    Ok(profile)
+}
+
+/// Returns the platform-specific data directory for Horizon Launcher,
+/// creating it if it does not exist.
+pub fn data_dir() -> Result<std::path::PathBuf> {
+    crate::data::data_dir()
+}
+
+/// Saves the `AuthSession` to `session.json` in the data directory.
+pub fn save_session(session: &AuthSession) -> Result<()> {
+    let path = data_dir()?.join("session.json");
+    let json = serde_json::to_string_pretty(session)?;
+    std::fs::write(path, json)?;
+    Ok(())
+}
+
+#[allow(dead_code)]
+pub async fn refresh_token(refresh_token: &str) -> Result<AuthSession> {
+    let client = reqwest::Client::new();
+    let params = [
+        ("grant_type", "refresh_token"),
+        ("client_id", CLIENT_ID),
+        ("refresh_token", refresh_token),
+        ("scope", SCOPE),
+    ];
+    
+    let ms_res = client
+        .post("https://login.microsoftonline.com/consumers/oauth2/v2.0/token")
+        .form(&params)
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<MsTokenResponse>()
+        .await?;
+        
+    let (xbl_token, uhs) = authenticate_xbl(&ms_res.access_token).await?;
+    let xsts_token = authenticate_xsts(&xbl_token).await?;
+    let mc_token = authenticate_minecraft(&uhs, &xsts_token).await?;
+    let profile = get_minecraft_profile(&mc_token).await?;
+    
+    let expires_at = chrono::Utc::now().timestamp() + ms_res.expires_in as i64;
+    
+    Ok(AuthSession {
+        mc_access_token: mc_token,
+        ms_refresh_token: ms_res.refresh_token.unwrap_or_else(|| refresh_token.to_string()),
+        username: profile.name,
+        uuid: profile.id,
+        expires_at,
+    })
+}

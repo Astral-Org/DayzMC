@@ -1,0 +1,2132 @@
+//! Material 3 Expressive dialogs for the Java client:
+//! - Create instance (choose type → custom setup, with catalog search)
+//! - Icon editor (customize icon background/symbol)
+//! - Import instance (launcher paths + portal folder picker)
+//! - Upload modpack (portal file picker)
+//!
+//! All modals are real `MaterialDialog`s from `gpui-kit-material`, with the
+//! kit's expressive slide/fade motion, scrim, focus trap and Escape/scrim
+//! dismissal. Every control is a kit component (`MaterialCard`, `FilterChip`,
+//! `TextField`, `IconButton`, `MaterialButton`).
+
+use gpui_kit::component::input::InputState;
+use gpui_kit::PathPromptOptions;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use super::*;
+use crate::launcher::java::catalog::{CatalogItem, CatalogSource};
+use crate::launcher::java::instances::{self, InstanceConfig};
+
+const ICON_BACKGROUNDS: [u32; 12] = [
+    0xF25C6A, 0xF28C4B, 0xF5D35A, 0x9BE564, 0x4FCB6B, 0x4A7CF3, 0x7A5AF8, 0xB46CF4,
+    0xF06FCF, 0x39C6C9, 0x8C8C8C, 0xFFB74D,
+];
+
+const ICON_SYMBOLS: [&str; 24] = [
+    "deployed_code",
+    "inventory_2",
+    "extension",
+    "swords",
+    "shield",
+    "diamond",
+    "forest",
+    "water_drop",
+    "pets",
+    "rocket_launch",
+    "auto_awesome",
+    "star",
+    "bolt",
+    "castle",
+    "science",
+    "build",
+    "savings",
+    "emoji_events",
+    "egg",
+    "cookie",
+    "sports_esports",
+    "anchor",
+    "local_fire_department",
+    "public",
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CreatePage {
+    Choose,
+    Custom,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LoaderKind {
+    Vanilla,
+    Fabric,
+    NeoForge,
+    Forge,
+    Quilt,
+}
+
+impl LoaderKind {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            LoaderKind::Vanilla => "Vanilla",
+            LoaderKind::Fabric => "Fabric",
+            LoaderKind::NeoForge => "NeoForge",
+            LoaderKind::Forge => "Forge",
+            LoaderKind::Quilt => "Quilt",
+        }
+    }
+
+    fn from_catalog_loader(loader: &str) -> Self {
+        match loader {
+            "Fabric" => LoaderKind::Fabric,
+            "NeoForge" => LoaderKind::NeoForge,
+            "Forge" => LoaderKind::Forge,
+            "Quilt" => LoaderKind::Quilt,
+            _ => LoaderKind::Vanilla,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LoaderChannel {
+    Stable,
+    Latest,
+    Other,
+}
+
+impl LoaderChannel {
+    fn label(self) -> &'static str {
+        match self {
+            LoaderChannel::Stable => "Stable",
+            LoaderChannel::Latest => "Latest",
+            LoaderChannel::Other => "Other",
+        }
+    }
+}
+
+pub(super) struct JavaDialogs {
+    pub create_open: bool,
+    pub page: CreatePage,
+    pub page_t: M3Motion,
+    pub import_open: bool,
+
+    pub search_input: Option<Entity<InputState>>,
+    pub search_query: String,
+    pub name_input: Option<Entity<InputState>>,
+    pub import_path_input: Option<Entity<InputState>>,
+
+    pub loader: LoaderKind,
+    pub channel: LoaderChannel,
+    pub game_version: String,
+    pub version_picker_open: bool,
+    pub version_search_input: Option<Entity<InputState>>,
+    pub version_search_query: String,
+    pub version_panel_t: M3Motion,
+    pub version_choices_dirty: bool,
+    pub version_choices_cache: Vec<(String, String)>,
+    pub version_choices_total: usize,
+    pub version_show_release: bool,
+    pub version_show_snapshot: bool,
+    pub version_show_beta: bool,
+    pub version_show_alpha: bool,
+    pub search_results: Vec<Rc<CatalogItem>>,
+    pub search_results_total: usize,
+    pub search_results_query: String,
+    pub search_results_dirty: bool,
+    /// Generation counter for the catalog search debounce (perf/1).
+    pub search_debounce_gen: usize,
+
+    pub icon_seed: u32,
+    pub icon_bg_idx: usize,
+    pub icon_symbol_idx: usize,
+    pub icon_image: Option<PathBuf>,
+
+    pub icon_editor_open: bool,
+    pub editor_bg_idx: usize,
+    pub editor_symbol_idx: usize,
+    pub editor_image: Option<PathBuf>,
+
+    pub import_add_mode: bool,
+    pub import_paths: Vec<PathBuf>,
+    pub pending_import_path: Option<PathBuf>,
+    pub status: Option<String>,
+    pub status_error: bool,
+    /// perf/4: busy flags while instance creation/import runs on the
+    /// background executor.
+    pub creating: bool,
+    pub importing: bool,
+}
+
+impl JavaDialogs {
+    pub(super) fn new(now_ms: f64) -> Self {
+        Self {
+            create_open: false,
+            page: CreatePage::Choose,
+            page_t: M3Motion::spatial(1.0, now_ms),
+            import_open: false,
+            search_input: None,
+            search_query: String::new(),
+            name_input: None,
+            import_path_input: None,
+            loader: LoaderKind::Vanilla,
+            channel: LoaderChannel::Stable,
+            game_version: String::new(),
+            version_picker_open: false,
+            version_search_input: None,
+            version_search_query: String::new(),
+            version_panel_t: M3Motion::spatial(0.0, now_ms),
+            version_choices_dirty: true,
+            version_choices_cache: Vec::new(),
+            version_choices_total: 0,
+            version_show_release: true,
+            version_show_snapshot: false,
+            version_show_beta: false,
+            version_show_alpha: false,
+            search_results: Vec::new(),
+            search_results_total: 0,
+            search_results_query: String::new(),
+            search_results_dirty: true,
+            search_debounce_gen: 0,
+            icon_seed: 0x1234_5678,
+            icon_bg_idx: 2,
+            icon_symbol_idx: 0,
+            icon_image: None,
+            icon_editor_open: false,
+            editor_bg_idx: 2,
+            editor_symbol_idx: 0,
+            editor_image: None,
+            import_add_mode: false,
+            import_paths: Vec::new(),
+            pending_import_path: None,
+            status: None,
+            status_error: false,
+            creating: false,
+            importing: false,
+        }
+    }
+
+    pub(super) fn tick(&mut self, now_ms: f64) -> bool {
+        let _ = self.page_t.sample(now_ms);
+        let _ = self.version_panel_t.sample(now_ms);
+        self.page_t.unsettled || self.version_panel_t.unsettled
+    }
+
+    fn next_rand(&mut self, max: usize) -> usize {
+        if max == 0 {
+            return 0;
+        }
+        self.icon_seed = self
+            .icon_seed
+            .wrapping_mul(1_664_525)
+            .wrapping_add(1_013_904_223);
+        (self.icon_seed as usize) % max
+    }
+
+    fn randomize_main_icon(&mut self) {
+        self.icon_bg_idx = self.next_rand(ICON_BACKGROUNDS.len());
+        self.icon_symbol_idx = self.next_rand(ICON_SYMBOLS.len());
+        self.icon_image = None;
+    }
+
+    fn randomize_editor_icon(&mut self) {
+        self.editor_bg_idx = self.next_rand(ICON_BACKGROUNDS.len());
+        self.editor_symbol_idx = self.next_rand(ICON_SYMBOLS.len());
+        self.editor_image = None;
+    }
+}
+
+fn field_label(text: &'static str) -> Div {
+    m3_type(div(), TypeRole::LabelLarge)
+        .text_color(color(ColorRole::ON_SURFACE))
+        .child(text)
+}
+
+fn status_line(status: Option<String>, is_error: bool) -> Option<Div> {
+    let msg = status?;
+    let role = if is_error {
+        ColorRole::ERROR
+    } else {
+        ColorRole::PRIMARY
+    };
+    let icon_name = if is_error { "error" } else { "info" };
+    Some(
+        m3_type(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(rem(8.0))
+                .child(role_icon(icon_name, 16.0, role))
+                .child(msg),
+            TypeRole::BodySmall,
+        )
+        .text_color(color(role)),
+    )
+}
+
+fn render_icon_preview(
+    bg_idx: usize,
+    symbol_idx: usize,
+    image: Option<&PathBuf>,
+    size: f32,
+    radius: f32,
+    icon_size: f32,
+) -> AnyElement {
+    let hex = ICON_BACKGROUNDS[bg_idx % ICON_BACKGROUNDS.len()];
+    let symbol_name = ICON_SYMBOLS[symbol_idx % ICON_SYMBOLS.len()];
+    let mut el = div()
+        .size(px(size))
+        .rounded(px(radius))
+        .bg(hex_rgba(hex, 1.0))
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0();
+    if let Some(path) = image {
+        el = el.child(
+            img(path.clone())
+                .size_full()
+                .object_fit(ObjectFit::Cover)
+                .with_fallback(move || {
+                    div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(role_icon(
+                            "broken_image",
+                            icon_size * 0.8,
+                            ColorRole::ON_PRIMARY,
+                        ))
+                        .into_any_element()
+                }),
+        );
+    } else {
+        // Use a dark ink that stays legible over the bright icon palette.
+        el = el.child(
+            MaterialIcon::from(symbol(symbol_name))
+                .size(px(icon_size))
+                .color(rgba(0x211A2EFF)),
+        );
+    }
+    el.into_any_element()
+}
+
+/// A full-width M3 filled action card used for the four create options.
+fn option_card(
+    id: &'static str,
+    symbol_name: &'static str,
+    title: &'static str,
+    subtitle: &'static str,
+    view: WeakEntity<JavaClientView>,
+    action: impl Fn(&mut JavaClientView, &mut Window, &mut Context<JavaClientView>) + 'static,
+) -> AnyElement {
+    let action = Rc::new(action);
+    MaterialCard::new(id, CardVariant::Filled)
+        .rounded(px(20.0))
+        .h_full()
+        .accessibility_label(title)
+        .on_click(move |_, window, cx| {
+            let action = action.clone();
+            let _ = view.update(cx, |this, cx| action(this, window, cx));
+        })
+        .child(
+            div()
+                .p(rem(14.0))
+                .flex()
+                .flex_col()
+                .gap(rem(8.0))
+                .child(
+                    div()
+                        .size(rem(42.0))
+                        .rounded(px(15.0))
+                        .bg(color(ColorRole::SECONDARY_CONTAINER))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(role_icon(
+                            symbol_name,
+                            23.0,
+                            ColorRole::ON_SECONDARY_CONTAINER,
+                        )),
+                )
+                .child(
+                    m3_type(div(), TypeRole::TitleMedium)
+                        .text_color(color(ColorRole::ON_SURFACE))
+                        .child(title),
+                )
+                .child(
+                    m3_type(div(), TypeRole::BodyMedium)
+                        .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                        .child(subtitle),
+                ),
+        )
+        .into_any_element()
+}
+
+impl JavaClientView {
+    pub(super) fn open_create_dialog(&mut self, cx: &mut Context<Self>) {
+        let now = self.now_ms();
+        self.dialogs.create_open = true;
+        self.dialogs.page = CreatePage::Choose;
+        self.dialogs.page_t = M3Motion::spatial(0.0, now);
+        self.dialogs.page_t.set_target(1.0, now);
+        self.dialogs.version_picker_open = false;
+        self.dialogs.status = None;
+        self.dialogs.status_error = false;
+        self.note_content_changed(now);
+        cx.notify();
+    }
+
+    fn close_create_dialog(&mut self, cx: &mut Context<Self>) {
+        self.dialogs.create_open = false;
+        self.dialogs.version_picker_open = false;
+        self.dialogs.icon_editor_open = false;
+        cx.notify();
+    }
+
+    pub(super) fn set_create_page(&mut self, page: CreatePage, cx: &mut Context<Self>) {
+        let now = self.now_ms();
+        self.dialogs.page = page;
+        self.dialogs.page_t = M3Motion::spatial(0.0, now);
+        self.dialogs.page_t.set_target(1.0, now);
+        self.dialogs.version_picker_open = false;
+        self.dialogs.status = None;
+        self.dialogs.status_error = false;
+        self.note_content_changed(now);
+        cx.notify();
+    }
+
+    pub(super) fn open_import_dialog(&mut self, cx: &mut Context<Self>) {
+        self.dialogs.import_open = true;
+        self.dialogs.import_add_mode = false;
+        self.dialogs.status = None;
+        self.dialogs.status_error = false;
+        cx.notify();
+    }
+
+    fn close_import_dialog(&mut self, cx: &mut Context<Self>) {
+        self.dialogs.import_open = false;
+        self.dialogs.import_add_mode = false;
+        cx.notify();
+    }
+
+    fn ensure_search_input(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        if self.dialogs.search_input.is_none() {
+            let input = cx.new(|cx| {
+                InputState::new(window, cx).placeholder("Search mods, modpacks, and more...")
+            });
+            cx.observe(&input, |this, input, cx| {
+                let value = input.read(cx).value().to_string();
+                if this.dialogs.search_query != value {
+                    this.dialogs.search_query = value;
+                    // perf/1: a keystroke must not restart the entrance
+                    // stagger; the catalog search itself is debounced.
+                    this.dialogs.search_debounce_gen =
+                        this.dialogs.search_debounce_gen.wrapping_add(1);
+                    let gen = this.dialogs.search_debounce_gen;
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(180))
+                            .await;
+                        let _ = this.update(cx, |this, cx| {
+                            if this.dialogs.search_debounce_gen == gen {
+                                this.dialogs.search_results_dirty = true;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
+                    cx.notify();
+                }
+            })
+            .detach();
+            self.dialogs.search_input = Some(input);
+        }
+        self.dialogs.search_input.clone().unwrap()
+    }
+
+    fn ensure_name_input(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        if self.dialogs.name_input.is_none() {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("My instance"));
+            self.dialogs.name_input = Some(input);
+        }
+        self.dialogs.name_input.clone().unwrap()
+    }
+
+    fn ensure_version_search_input(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        if self.dialogs.version_search_input.is_none() {
+            let input = cx.new(|cx| {
+                InputState::new(window, cx).placeholder("Search versions...")
+            });
+            cx.observe(&input, |this, input, cx| {
+                let value = input.read(cx).value().to_string();
+                if this.dialogs.version_search_query != value {
+                    this.dialogs.version_search_query = value;
+                    this.dialogs.version_choices_dirty = true;
+                    cx.notify();
+                }
+            })
+            .detach();
+            self.dialogs.version_search_input = Some(input);
+        }
+        self.dialogs.version_search_input.clone().unwrap()
+    }
+
+    fn ensure_import_path_input(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        if self.dialogs.import_path_input.is_none() {
+            let input = cx.new(|cx| {
+                InputState::new(window, cx).placeholder("Path to launcher...")
+            });
+            self.dialogs.import_path_input = Some(input);
+        }
+        self.dialogs.import_path_input.clone().unwrap()
+    }
+
+    pub(super) fn pick_modpack(&mut self, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Select a modpack file (.mrpack)".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = receiver.await {
+                if let Some(path) = paths.into_iter().next() {
+                    let _ = this.update(cx, |view, cx| {
+                        view.create_instance_from_modpack(path, cx);
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn pick_icon_file(&mut self, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Select an image for the instance icon".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = receiver.await {
+                if let Some(path) = paths.into_iter().next() {
+                    let _ = this.update(cx, |view, cx| {
+                        if view.dialogs.icon_editor_open {
+                            view.dialogs.editor_image = Some(path.clone());
+                        }
+                        view.dialogs.icon_image = Some(path.clone());
+                        view.dialogs.status = Some(format!("Icon selected: {}", path.display()));
+                        view.dialogs.status_error = false;
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn pick_import_folder(&mut self, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Select launcher folder".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = receiver.await {
+                if let Some(path) = paths.into_iter().next() {
+                    let _ = this.update(cx, |view, cx| {
+                        view.dialogs.pending_import_path = Some(path);
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn open_icon_editor(&mut self, cx: &mut Context<Self>) {
+        self.dialogs.editor_bg_idx = self.dialogs.icon_bg_idx;
+        self.dialogs.editor_symbol_idx = self.dialogs.icon_symbol_idx;
+        self.dialogs.editor_image = self.dialogs.icon_image.clone();
+        self.dialogs.icon_editor_open = true;
+        cx.notify();
+    }
+
+    fn close_icon_editor(&mut self, cx: &mut Context<Self>) {
+        self.dialogs.icon_editor_open = false;
+        cx.notify();
+    }
+
+    fn save_icon_editor(&mut self, cx: &mut Context<Self>) {
+        self.dialogs.icon_bg_idx = self.dialogs.editor_bg_idx;
+        self.dialogs.icon_symbol_idx = self.dialogs.editor_symbol_idx;
+        self.dialogs.icon_image = self.dialogs.editor_image.clone();
+        self.dialogs.icon_editor_open = false;
+        self.dialogs.status = Some("Icon updated".into());
+        self.dialogs.status_error = false;
+        cx.notify();
+    }
+
+    fn create_instance_from_modpack(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.dialogs.creating {
+            return;
+        }
+        let name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Modpack")
+            .to_string();
+        let mut cfg = InstanceConfig::new_java(
+            &name,
+            "Modpack",
+            self.dialogs.game_version.as_str(),
+            "Latest",
+            self.dialogs.icon_seed,
+        );
+        if cfg.game_version.is_empty() {
+            cfg.game_version = FALLBACK_GAME_VERSIONS[0].into();
+        }
+        cfg.modpack_file = Some(path.to_string_lossy().to_string());
+        // perf/4: create on the background executor; keep the UI responsive.
+        self.dialogs.creating = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { instances::create_java_instance(&cfg) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.dialogs.creating = false;
+                match result {
+                    Ok(dir) => {
+                        tracing::info!("Created modpack instance at {}", dir.display());
+                        this.dialogs.create_open = false;
+                        this.dialogs.status = Some(format!("Installed modpack: {name}"));
+                        this.dialogs.status_error = false;
+                    }
+                    Err(e) => {
+                        tracing::error!("Failed to create modpack instance: {e}");
+                        this.dialogs.status = Some(format!("Could not install modpack: {e}"));
+                        this.dialogs.status_error = true;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn submit_custom_instance(&mut self, cx: &mut Context<Self>) {
+        if self.dialogs.creating {
+            return;
+        }
+        let loader = self.dialogs.loader;
+        let version = if self.dialogs.game_version.trim().is_empty() {
+            self.catalog
+                .versions
+                .first()
+                .map(|v| v.id.clone())
+                .unwrap_or_else(|| FALLBACK_GAME_VERSIONS[0].to_string())
+        } else {
+            self.dialogs.game_version.clone()
+        };
+        let typed = self
+            .dialogs
+            .name_input
+            .as_ref()
+            .map(|i| i.read(cx).value().trim().to_string())
+            .unwrap_or_default();
+        let name = if typed.is_empty() {
+            format!("{} {}", loader.label(), version)
+        } else {
+            typed
+        };
+        let mut cfg = InstanceConfig::new_java(
+            name.clone(),
+            loader.label(),
+            version,
+            self.dialogs.channel.label(),
+            self.dialogs.icon_seed,
+        );
+        cfg.icon_bg = Some(format!(
+            "#{:06X}",
+            ICON_BACKGROUNDS[self.dialogs.icon_bg_idx % ICON_BACKGROUNDS.len()]
+        ));
+        cfg.icon_symbol = Some(
+            ICON_SYMBOLS[self.dialogs.icon_symbol_idx % ICON_SYMBOLS.len()].to_string(),
+        );
+        cfg.icon_image = self
+            .dialogs
+            .icon_image
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string());
+        // perf/4: create on the background executor; show busy state instead
+        // of freezing the frame.
+        self.dialogs.creating = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { instances::create_java_instance(&cfg) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.dialogs.creating = false;
+                match result {
+                    Ok(dir) => {
+                        tracing::info!("Created instance '{}' at {}", name, dir.display());
+                        this.dialogs.status = Some(format!("Created instance: {name}"));
+                        this.dialogs.status_error = false;
+                        this.close_create_dialog(cx);
+                    }
+                    Err(e) => {
+                        tracing::error!("Failed to create instance: {e}");
+                        this.dialogs.status = Some(format!("Could not create instance: {e}"));
+                        this.dialogs.status_error = true;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn ensure_version_choices(&mut self) {
+        if !self.dialogs.version_choices_dirty {
+            return;
+        }
+        let filter = self.dialogs.version_search_query.trim().to_lowercase();
+        let is_vanilla = self.dialogs.loader == LoaderKind::Vanilla;
+        let mut all = Vec::new();
+        if !self.catalog.versions.is_empty() {
+            for v in &self.catalog.versions {
+                let include = if is_vanilla {
+                    match v.kind.as_str() {
+                        "release" => self.dialogs.version_show_release,
+                        "snapshot" => self.dialogs.version_show_snapshot,
+                        "old_beta" => self.dialogs.version_show_beta,
+                        "old_alpha" => self.dialogs.version_show_alpha,
+                        _ => false,
+                    }
+                } else {
+                    v.kind == "release"
+                };
+                if !include {
+                    continue;
+                }
+                if !filter.is_empty() && !v.id.to_lowercase().contains(&filter) {
+                    continue;
+                }
+                let label = match v.kind.as_str() {
+                    "release" => "Release".to_string(),
+                    "snapshot" => "Snapshot".to_string(),
+                    "old_beta" => "Old Beta".to_string(),
+                    "old_alpha" => "Old Alpha".to_string(),
+                    other => other.to_string(),
+                };
+                all.push((v.id.clone(), label));
+            }
+        } else {
+            for v in FALLBACK_GAME_VERSIONS {
+                if filter.is_empty() || v.to_lowercase().contains(&filter) {
+                    all.push((v.to_string(), "Release".to_string()));
+                }
+            }
+        }
+        self.dialogs.version_choices_total = all.len();
+        all.truncate(32);
+        self.dialogs.version_choices_cache = all;
+        self.dialogs.version_choices_dirty = false;
+    }
+
+    fn select_game_version(
+        &mut self,
+        version: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dialogs.game_version = version;
+        self.dialogs.version_picker_open = false;
+        self.dialogs.version_search_query.clear();
+        self.dialogs.version_choices_dirty = true;
+        if let Some(input) = self.dialogs.version_search_input.clone() {
+            input.update(cx, |state, cx| {
+                state.set_value("", window, cx);
+            });
+        }
+        self.dialogs.status = None;
+        self.dialogs.status_error = false;
+        cx.notify();
+    }
+
+    fn toggle_version_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = self.now_ms();
+        if self.dialogs.version_picker_open {
+            self.dialogs.version_picker_open = false;
+        } else {
+            self.dialogs.version_picker_open = true;
+            self.dialogs.version_search_query.clear();
+            if let Some(input) = self.dialogs.version_search_input.clone() {
+                input.update(cx, |state, cx| {
+                    state.set_value("", window, cx);
+                });
+            }
+            self.dialogs.version_panel_t = M3Motion::spatial(0.0, now);
+            self.dialogs.version_panel_t.set_target(1.0, now);
+            self.dialogs.version_choices_dirty = true;
+        }
+        cx.notify();
+    }
+
+    fn configure_from_catalog(
+        &mut self,
+        item: Rc<CatalogItem>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dialogs.loader = LoaderKind::from_catalog_loader(item.primary_loader());
+        let available: Vec<String> = self
+            .catalog
+            .versions
+            .iter()
+            .map(|v| v.id.clone())
+            .collect();
+        if let Some(found) = item
+            .versions
+            .iter()
+            .rev()
+            .find(|v| available.is_empty() || available.iter().any(|a| a == *v))
+        {
+            self.dialogs.game_version = found.clone();
+        } else if let Some(last) = item.versions.last() {
+            self.dialogs.game_version = last.clone();
+        }
+        self.dialogs.icon_symbol_idx = match item.kind {
+            crate::launcher::java::catalog::CatalogKind::Modpack => 1,
+            crate::launcher::java::catalog::CatalogKind::Mod => 2,
+        };
+        if let Some(accent) = item.accent {
+            // Pick the nearest palette swatch to the project's accent color.
+            let target_r = (accent >> 16) & 0xFF;
+            let target_g = (accent >> 8) & 0xFF;
+            let target_b = accent & 0xFF;
+            let mut best = 0usize;
+            let mut best_dist = u32::MAX;
+            for (i, hex) in ICON_BACKGROUNDS.iter().enumerate() {
+                let r = (hex >> 16) & 0xFF;
+                let g = (hex >> 8) & 0xFF;
+                let b = hex & 0xFF;
+                let dist = (r as i32 - target_r as i32).unsigned_abs()
+                    + (g as i32 - target_g as i32).unsigned_abs()
+                    + (b as i32 - target_b as i32).unsigned_abs();
+                if dist < best_dist {
+                    best_dist = dist;
+                    best = i;
+                }
+            }
+            self.dialogs.icon_bg_idx = best;
+        }
+        self.dialogs.icon_image = None;
+        if let Some(input) = self.dialogs.name_input.clone() {
+            input.update(cx, |state, cx| {
+                state.set_value(item.title.clone(), window, cx);
+            });
+        }
+        self.dialogs.version_choices_dirty = true;
+        self.set_create_page(CreatePage::Custom, cx);
+        self.dialogs.status = Some(format!(
+            "Loaded {} from {} — choose options and create.",
+            item.title,
+            item.source.label()
+        ));
+        self.dialogs.status_error = false;
+        cx.notify();
+    }
+
+    fn add_import_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self
+            .dialogs
+            .import_path_input
+            .as_ref()
+            .map(|i| i.read(cx).value().trim().to_string())
+            .unwrap_or_default();
+        if typed.is_empty() {
+            self.dialogs.status = Some("Enter or pick a launcher folder.".into());
+            self.dialogs.status_error = true;
+            cx.notify();
+            return;
+        }
+        let path = PathBuf::from(&typed);
+        if !path.exists() {
+            self.dialogs.status = Some(format!("Folder not found: {typed}"));
+            self.dialogs.status_error = true;
+            cx.notify();
+            return;
+        }
+        if !self.dialogs.import_paths.contains(&path) {
+            self.dialogs.import_paths.push(path);
+        }
+        self.dialogs.import_add_mode = false;
+        self.dialogs.status = None;
+        self.dialogs.status_error = false;
+        if let Some(input) = self.dialogs.import_path_input.clone() {
+            input.update(cx, |state, cx| {
+                state.set_value("", window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    fn submit_import(&mut self, cx: &mut Context<Self>) {
+        if self.dialogs.importing {
+            return;
+        }
+        if self.dialogs.import_paths.is_empty() {
+            self.dialogs.status = Some("Add a launcher path first.".into());
+            self.dialogs.status_error = true;
+            cx.notify();
+            return;
+        }
+        let paths = self.dialogs.import_paths.clone();
+        // perf/4: the import scans directories on disk; run it on the
+        // background executor and batch the status update at the end.
+        self.dialogs.importing = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { instances::import_launcher_paths(&paths) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.dialogs.importing = false;
+                match result {
+                    Ok(imported) => {
+                        tracing::info!("Imported {} instance(s)", imported.len());
+                        this.dialogs.import_paths.clear();
+                        this.dialogs.status =
+                            Some(format!("Imported {} instance(s).", imported.len()));
+                        this.dialogs.status_error = false;
+                        this.close_import_dialog(cx);
+                    }
+                    Err(e) => {
+                        tracing::error!("Import failed: {e}");
+                        this.dialogs.status = Some(format!("Import failed: {e}"));
+                        this.dialogs.status_error = true;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn tick_dialogs(&mut self, now_ms: f64) -> bool {
+        self.dialogs.tick(now_ms)
+    }
+
+    pub(super) fn render_create_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let view = cx.entity().downgrade();
+        let page = self.dialogs.page;
+        let body = match page {
+            CreatePage::Choose => self.render_choose_page(window, cx),
+            CreatePage::Custom => self.render_custom_page(window, cx),
+        };
+
+        let mut dialog = MaterialDialog::new("java-create-dialog")
+            .size(DialogSize::Medium)
+            .width(560.0)
+            .headline("Create instance")
+            .close_button("Close")
+            .animation(DialogAnimation::SlideUp)
+            .modal(self.dialogs.create_open)
+            .content(body)
+            .on_dismiss({
+                let view = view.clone();
+                move |_window, cx| {
+                    let _ = view.update(cx, |this, cx| this.close_create_dialog(cx));
+                }
+            });
+
+        if page == CreatePage::Custom {
+            dialog = dialog
+                .action(
+                    material_button("java-custom-back", ButtonVariant::Text)
+                        .icon(button_icon("arrow_back"))
+                        .child("Back")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.set_create_page(CreatePage::Choose, cx);
+                        })),
+                )
+                .action(
+                    material_button("java-custom-create", ButtonVariant::Filled)
+                        .icon(button_icon("add"))
+                        .child(if self.dialogs.creating {
+                            "Creating…"
+                        } else {
+                            "Create instance"
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.submit_custom_instance(cx);
+                        })),
+                );
+        }
+        dialog
+    }
+
+    fn render_choose_page(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let search_input = self.ensure_search_input(window, cx);
+        let page_t = self.dialogs.page_t.sample(self.now_ms());
+        let page_p = page_t.clamp(0.0, 1.0);
+        let view = cx.entity().downgrade();
+        let query = self.dialogs.search_query.clone();
+
+        let search_field = TextField::new("java-create-search", &search_input)
+            .w_full()
+            .leading_icon(role_icon("search", 22.0, ColorRole::ON_SURFACE_VARIANT))
+            .variant(TextFieldVariant::Outlined)
+            .shape(TextFieldShape::Rounded);
+
+        let mut container = div()
+            .flex()
+            .flex_col()
+            .gap(rem(14.0))
+            .px(rem(24.0))
+            .pt(rem(8.0))
+            .pb(rem(8.0))
+            .mt(px(10.0 * (1.0 - page_p)))
+            .opacity((0.3 + 0.7 * page_p).clamp(0.0, 1.0))
+            .child(
+                m3_type(div(), TypeRole::TitleSmall)
+                    .text_color(color(ColorRole::ON_SURFACE))
+                    .child("Already know what you want to play?"),
+            )
+            .child(search_field);
+
+        let trimmed = query.trim().to_string();
+        if !trimmed.is_empty() {
+            // perf/1: only re-filter when the debounced search actually marked
+            // the results dirty — not on every keystroke render.
+            if self.dialogs.search_results_dirty {
+                // perf/2: search_all clones only the top 16 matches now and
+                // reports the total separately.
+                let (all, total_matches) = self.catalog.search_all(&trimmed);
+                self.dialogs.search_results_total = total_matches;
+                self.dialogs.search_results =
+                    all.into_iter().map(Rc::new).collect();
+                self.dialogs.search_results_query = trimmed.clone();
+                self.dialogs.search_results_dirty = false;
+            }
+            let results = self.dialogs.search_results.clone();
+            let total_matches = self.dialogs.search_results_total;
+            container = container.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        m3_type(div(), TypeRole::TitleSmall)
+                            .text_color(color(ColorRole::ON_SURFACE))
+                            .child("Search results"),
+                    )
+                    .child(
+                        m3_type(div(), TypeRole::LabelMedium)
+                            .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                            .child(format!("{} matches", total_matches)),
+                    ),
+            );
+
+            if results.is_empty() {
+                container = container.child(
+                    MaterialCard::new("java-search-empty", CardVariant::Filled)
+                        .rounded(px(18.0))
+                        .w_full()
+                        .p(rem(16.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(rem(10.0))
+                                .child(role_icon(
+                                    "search_off",
+                                    22.0,
+                                    ColorRole::ON_SURFACE_VARIANT,
+                                ))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            m3_type(div(), TypeRole::TitleSmall)
+                                                .text_color(color(ColorRole::ON_SURFACE))
+                                                .child("No matches in the fetched catalog"),
+                                        )
+                                        .child(
+                                            m3_type(div(), TypeRole::BodySmall)
+                                                .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                                                .child("Try a mod, modpack, author, category or version name."),
+                                        ),
+                                ),
+                        ),
+                );
+            } else {
+                let now = self.now_ms();
+                let mut list = div()
+                    .id("java-search-results")
+                    .max_h(rem(320.0))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(rem(8.0))
+                    .pb(rem(4.0));
+                for (index, item) in results.into_iter().enumerate() {
+                    let (raw_p, eased_p) = self.content_anim_progress(now, index);
+                    let item_for_click = Rc::clone(&item);
+                    let view_item = view.clone();
+                    let icon_el = if let Some(path) = item
+                        .icon_url
+                        .as_deref()
+                        .and_then(|url| self.icon_path_for(url))
+                    {
+                        img(path)
+                            .size(px(42.0))
+                            .object_fit(ObjectFit::Cover)
+                            .into_any_element()
+                    } else {
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(role_icon(
+                                "deployed_code",
+                                20.0,
+                                ColorRole::ON_SURFACE_VARIANT,
+                            ))
+                            .into_any_element()
+                    };
+                    let row = MaterialCard::new(
+                        format!(
+                            "java-search-result-{}-{}-{}",
+                            item.source.label(),
+                            item.kind.storage_label(),
+                            item.id
+                        ),
+                        CardVariant::Filled,
+                    )
+                    .rounded(px(16.0))
+                    .w_full()
+                    .p(px(9.0))
+                    .accessibility_label(item.title.clone())
+                    .on_click(move |_, window, cx| {
+                        let item = item_for_click.clone();
+                        let _ = view_item.update(cx, |this, cx| {
+                            this.configure_from_catalog(item, window, cx);
+                        });
+                    })
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(rem(10.0))
+                            .child(
+                                div()
+                                    .size(px(42.0))
+                                    .rounded(px(12.0))
+                                    .bg(color(ColorRole::SURFACE_CONTAINER_HIGHEST))
+                                    .overflow_hidden()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(icon_el),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .child(
+                                                m3_type(div(), TypeRole::TitleSmall)
+                                                    .text_color(color(ColorRole::ON_SURFACE))
+                                                    .truncate()
+                                                    .child(item.title.clone()),
+                                            )
+                                                .child(
+                                                    div()
+                                                        .px(px(8.0))
+                                                        .py(px(3.0))
+                                                        .rounded_full()
+                                                    .bg(color(match item.source {
+                                                        CatalogSource::Modrinth => {
+                                                            ColorRole::SECONDARY_CONTAINER
+                                                        }
+                                                        CatalogSource::CurseForge => {
+                                                            ColorRole::TERTIARY_CONTAINER
+                                                        }
+                                                    }))
+                                                    .child(
+                                                        m3_type(div(), TypeRole::LabelSmall)
+                                                            .text_color(color(match item.source {
+                                                                CatalogSource::Modrinth => {
+                                                                    ColorRole::ON_SECONDARY_CONTAINER
+                                                                }
+                                                                CatalogSource::CurseForge => {
+                                                                    ColorRole::ON_TERTIARY_CONTAINER
+                                                                }
+                                                            }))
+                                                            .child(item.source.label()),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(
+                                        m3_type(div(), TypeRole::BodySmall)
+                                            .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                                            .truncate()
+                                            .child(format!(
+                                                "{} • {} • {} downloads",
+                                                item.author,
+                                                item.kind.label(),
+                                                format_count(item.downloads)
+                                            )),
+                                    ),
+                            )
+                            .child(role_icon(
+                                "arrow_forward",
+                                18.0,
+                                ColorRole::ON_SURFACE_VARIANT,
+                            )),
+                    );
+                    list = list.child(
+                        div()
+                            .opacity(raw_p.clamp(0.0, 1.0))
+                            .child(row),
+                    );
+                }
+                container = container.child(list);
+            }
+            return container.into_any_element();
+        }
+
+        // Default chooser: divider + four option cards.
+        let custom_card = {
+            let v = view.clone();
+            option_card(
+                "java-opt-custom",
+                "tune",
+                "Custom setup",
+                "Start from scratch by picking a loader and game version.",
+                v,
+                |this, _window, cx| this.set_create_page(CreatePage::Custom, cx),
+            )
+        };
+        let modpack_card = {
+            let v = view.clone();
+            option_card(
+                "java-opt-modpack",
+                "explore",
+                "Start from a mod or modpack",
+                "Choose a project and we'll use its latest version.",
+                v,
+                |this, _window, cx| {
+                    this.dialogs.create_open = false;
+                    this.set_selected_nav(1, cx);
+                },
+            )
+        };
+        let upload_card = {
+            let v = view.clone();
+            option_card(
+                "java-opt-upload",
+                "upload_file",
+                "Upload a modpack",
+                "Install a modpack from an .mrpack file on your device.",
+                v,
+                |this, _window, cx| this.pick_modpack(cx),
+            )
+        };
+        let import_card = {
+            let v = view.clone();
+            option_card(
+                "java-opt-import",
+                "inventory_2",
+                "Import instance",
+                "Import an instance from Prism, CurseForge, or similar.",
+                v,
+                |this, _window, cx| {
+                    this.dialogs.create_open = false;
+                    this.open_import_dialog(cx);
+                },
+            )
+        };
+
+        let row = |left: AnyElement, right: AnyElement| {
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .gap(rem(12.0))
+                .child(div().flex_1().min_w_0().child(left))
+                .child(div().flex_1().min_w_0().child(right))
+        };
+
+        container
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(rem(12.0))
+                    .child(div().flex_1().child(MaterialDivider::new("java-create-or-l")))
+                    .child(
+                        m3_type(div(), TypeRole::LabelMedium)
+                            .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                            .child("or"),
+                    )
+                    .child(div().flex_1().child(MaterialDivider::new("java-create-or-r"))),
+            )
+            .child(
+                m3_type(div(), TypeRole::TitleSmall)
+                    .text_color(color(ColorRole::ON_SURFACE))
+                    .child("Choose instance type"),
+            )
+            .child(row(custom_card, modpack_card))
+            .child(row(upload_card, import_card))
+            .into_any_element()
+    }
+
+    fn render_custom_page(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let now = self.now_ms();
+        let page_t = self.dialogs.page_t.sample(now);
+        let page_p = page_t.clamp(0.0, 1.0);
+
+        let name_input = self.ensure_name_input(window, cx);
+        let version_input = self.ensure_version_search_input(window, cx);
+        let view = cx.entity().downgrade();
+        let loader = self.dialogs.loader;
+        let version = if self.dialogs.game_version.trim().is_empty() {
+            self.catalog
+                .versions
+                .iter()
+                .find(|v| v.kind == "release")
+                .map(|v| v.id.clone())
+                .unwrap_or_else(|| FALLBACK_GAME_VERSIONS[0].to_string())
+        } else {
+            self.dialogs.game_version.clone()
+        };
+        let preview = render_icon_preview(
+            self.dialogs.icon_bg_idx,
+            self.dialogs.icon_symbol_idx,
+            self.dialogs.icon_image.as_ref(),
+            80.0,
+            24.0,
+            36.0,
+        );
+
+        let icon_buttons = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap(rem(8.0))
+            .child(
+                material_button("java-custom-upload", ButtonVariant::Outlined)
+                    .button_size(ButtonSize::Small)
+                    .icon(button_icon("upload"))
+                    .child("Upload")
+                    .on_click(cx.listener(|this, _, _, cx| this.pick_icon_file(cx))),
+            )
+            .child(
+                material_button("java-custom-random", ButtonVariant::Outlined)
+                    .button_size(ButtonSize::Small)
+                    .icon(button_icon("casino"))
+                    .child("Randomize")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.dialogs.randomize_main_icon();
+                        this.dialogs.status = Some("Randomized icon".into());
+                        this.dialogs.status_error = false;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                material_button("java-custom-palette", ButtonVariant::Outlined)
+                    .button_size(ButtonSize::Small)
+                    .icon(button_icon("palette"))
+                    .child("Customize")
+                    .on_click(cx.listener(|this, _, _, cx| this.open_icon_editor(cx))),
+            );
+
+        let loaders = [
+            LoaderKind::Vanilla,
+            LoaderKind::Fabric,
+            LoaderKind::NeoForge,
+            LoaderKind::Forge,
+            LoaderKind::Quilt,
+        ];
+        let mut loader_row = div().flex().flex_row().flex_wrap().gap(rem(8.0));
+        for (i, kind) in loaders.into_iter().enumerate() {
+            let selected = loader == kind;
+            let view_chip = view.clone();
+            loader_row = loader_row.child(
+                FilterChip::new(format!("java-loader-{i}"), kind.label())
+                    .selected(selected)
+                    .on_toggle(move |_next, _window, cx| {
+                        let _ = view_chip.update(cx, |this, cx| {
+                            this.dialogs.loader = kind;
+                            this.dialogs.version_choices_dirty = true;
+                            cx.notify();
+                        });
+                    }),
+            );
+        }
+
+        // m3/5: proper outlined-select anatomy — value left-aligned taking the
+        // full width, chevron trailing with a fixed gap.
+        let version_button = material_button("java-version-button", ButtonVariant::Outlined)
+            .w_full()
+            .button_size(ButtonSize::Medium)
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(rem(12.0))
+                    .child(
+                        m3_type(div().flex_1(), TypeRole::BodyLarge)
+                            .text_color(color(ColorRole::ON_SURFACE))
+                            .child(version.clone()),
+                    )
+                    .child(button_icon("expand_more")),
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.toggle_version_picker(window, cx);
+            }));
+
+        let mut version_field = div()
+            .flex()
+            .flex_col()
+            .gap(rem(8.0))
+            .child(field_label("Game version"))
+            .child(version_button);
+
+        if self.dialogs.version_picker_open {
+            let panel_p = self.dialogs.version_panel_t.sample(now).clamp(0.0, 1.0);
+            self.ensure_version_choices();
+            let filtered = self.dialogs.version_choices_cache.clone();
+            let total_choices = self.dialogs.version_choices_total;
+
+            let mut options = div()
+                .id("java-version-list")
+                .max_h(rem(220.0))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(4.0));
+            if filtered.is_empty() {
+                options = options.child(
+                    m3_type(div(), TypeRole::BodyMedium)
+                        .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                        .px(rem(10.0))
+                        .py(rem(8.0))
+                        .child("No matching versions"),
+                );
+            } else {
+                let shown = filtered.len();
+                for (idx, (ver, kind_label)) in filtered.into_iter().enumerate() {
+                    let selected = ver == version;
+                    let view_opt = view.clone();
+                    let ver_for_click = ver.clone();
+                    let mut row_inner = div()
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(rem(8.0))
+                        .child(
+                            m3_type(div(), TypeRole::BodyMedium)
+                                .text_color(color(ColorRole::ON_SURFACE))
+                                .child(ver.clone()),
+                        )
+                        .child(
+                            m3_type(div(), TypeRole::LabelSmall)
+                                .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                                .child(kind_label),
+                        );
+                    if selected {
+                        row_inner = row_inner.child(role_icon(
+                            "check",
+                            18.0,
+                            ColorRole::PRIMARY,
+                        ));
+                    }
+                    let option = MaterialCard::new(
+                        format!("java-version-option-{idx}-{ver}"),
+                        CardVariant::Filled,
+                    )
+                    .rounded(px(12.0))
+                    .selected(selected)
+                    .w_full()
+                    .min_h(px(44.0))
+                    .px(rem(12.0))
+                    .py(px(10.0))
+                    .accessibility_label(ver.clone())
+                    .on_click(move |_, window, cx| {
+                        let ver = ver_for_click.clone();
+                        let _ = view_opt.update(cx, |this, cx| {
+                            this.select_game_version(ver, window, cx);
+                        });
+                    })
+                    .child(row_inner);
+                    options = options.child(option);
+                }
+                if total_choices > shown {
+                    options = options.child(
+                        m3_type(div(), TypeRole::LabelSmall)
+                            .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                            .px(rem(10.0))
+                            .py(px(6.0))
+                            .child(format!(
+                                "Showing {shown} of {total_choices} versions — search to narrow."
+                            )),
+                    );
+                }
+            }
+
+            let panel = MaterialCard::new("java-version-panel", CardVariant::Elevated)
+                .rounded(px(18.0))
+                .w_full()
+                .p(rem(12.0))
+                // m3/5: no margin animation — it shifted every sibling field
+                // while the panel opened. Opacity fade only.
+                .opacity((0.2 + 0.8 * panel_p).clamp(0.0, 1.0))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(rem(8.0))
+                        .pt(px(2.0))
+                        .child(
+                            TextField::new("java-version-search", &version_input)
+                                .w_full()
+                                .leading_icon(role_icon(
+                                    "search",
+                                    20.0,
+                                    ColorRole::ON_SURFACE_VARIANT,
+                                ))
+                                .variant(TextFieldVariant::Outlined)
+                                .shape(TextFieldShape::Rounded),
+                        )
+                        .child(options),
+                );
+            version_field = version_field.child(panel);
+        }
+
+        let channels = [
+            LoaderChannel::Stable,
+            LoaderChannel::Latest,
+            LoaderChannel::Other,
+        ];
+        let mut channel_row = div().flex().flex_row().flex_wrap().gap(rem(8.0));
+        for (i, ch) in channels.into_iter().enumerate() {
+            let selected = self.dialogs.channel == ch;
+            let view_chip = view.clone();
+            channel_row = channel_row.child(
+                FilterChip::new(format!("java-channel-{i}"), ch.label())
+                    .selected(selected)
+                    .on_toggle(move |_next, _window, cx| {
+                        let _ = view_chip.update(cx, |this, cx| {
+                            this.dialogs.channel = ch;
+                            cx.notify();
+                        });
+                    }),
+            );
+        }
+
+        let mut flags_row = div().flex().flex_row().flex_wrap().gap(rem(8.0));
+        let flag_defs = [
+            ("Release", self.dialogs.version_show_release, 0usize),
+            ("Snapshots", self.dialogs.version_show_snapshot, 1usize),
+            ("Beta", self.dialogs.version_show_beta, 2usize),
+            ("Alpha", self.dialogs.version_show_alpha, 3usize),
+        ];
+        for (label, selected, flag_idx) in flag_defs {
+            let view_chip = view.clone();
+            flags_row = flags_row.child(
+                FilterChip::new(format!("java-vflag-{flag_idx}"), label)
+                    .selected(selected)
+                    .on_toggle(move |_next, _window, cx| {
+                        let _ = view_chip.update(cx, |this, cx| {
+                            match flag_idx {
+                                0 => {
+                                    this.dialogs.version_show_release =
+                                        !this.dialogs.version_show_release
+                                }
+                                1 => {
+                                    this.dialogs.version_show_snapshot =
+                                        !this.dialogs.version_show_snapshot
+                                }
+                                2 => {
+                                    this.dialogs.version_show_beta =
+                                        !this.dialogs.version_show_beta
+                                }
+                                _ => {
+                                    this.dialogs.version_show_alpha =
+                                        !this.dialogs.version_show_alpha
+                                }
+                            }
+                            if !this.dialogs.version_show_release
+                                && !this.dialogs.version_show_snapshot
+                                && !this.dialogs.version_show_beta
+                                && !this.dialogs.version_show_alpha
+                            {
+                                this.dialogs.version_show_release = true;
+                            }
+                            this.dialogs.version_choices_dirty = true;
+                            cx.notify();
+                        });
+                    }),
+            );
+        }
+
+        let loader_version_section = if loader == LoaderKind::Vanilla {
+            div()
+                .flex()
+                .flex_col()
+                .gap(rem(8.0))
+                .child(field_label("Game version type"))
+                .child(flags_row)
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap(rem(8.0))
+                .child(field_label("Loader version"))
+                .child(channel_row)
+        };
+
+        let status = status_line(self.dialogs.status.clone(), self.dialogs.status_error);
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(rem(10.0))
+            .px(rem(24.0))
+            .pt(rem(8.0))
+            .pb(rem(8.0))
+            .mt(px(6.0 * (1.0 - page_p)))
+            .opacity((0.3 + 0.7 * page_p).clamp(0.0, 1.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    // m3/5: centre the preview against the field column instead
+                    // of top-aligning an 80px icon with short text.
+                    .items_center()
+                    .gap(rem(14.0))
+                    .child(div().flex_shrink_0().child(preview))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(rem(8.0))
+                            .child(field_label("Instance name"))
+                            .child(
+                                TextField::new("java-custom-name", &name_input)
+                                    .w_full()
+                                    .variant(TextFieldVariant::Outlined)
+                                    .shape(TextFieldShape::Rounded),
+                            )
+                            .child(icon_buttons),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(rem(8.0))
+                    .child(field_label("Loader"))
+                    .child(loader_row),
+            )
+            .child(version_field)
+            .child(loader_version_section)
+            // m3/5: fixed-height status slot so appearing status text does not
+            // shift the fields above it.
+            .child(
+                div()
+                    .min_h(rem(20.0))
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .when_some(status, |el, s| el.child(s)),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_icon_editor_dialog(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let view = cx.entity().downgrade();
+        let bg_idx = self.dialogs.editor_bg_idx;
+        let symbol_idx = self.dialogs.editor_symbol_idx;
+        let image = self.dialogs.editor_image.clone();
+
+        let preview = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(rem(10.0))
+            .child(render_icon_preview(
+                bg_idx,
+                symbol_idx,
+                image.as_ref(),
+                132.0,
+                38.0,
+                62.0,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(rem(8.0))
+                    .child(render_icon_preview(
+                        bg_idx,
+                        symbol_idx,
+                        image.as_ref(),
+                        34.0,
+                        10.0,
+                        17.0,
+                    ))
+                    .child(render_icon_preview(
+                        bg_idx,
+                        symbol_idx,
+                        image.as_ref(),
+                        24.0,
+                        8.0,
+                        12.0,
+                    ))
+                    .child(render_icon_preview(
+                        bg_idx,
+                        symbol_idx,
+                        image.as_ref(),
+                        18.0,
+                        6.0,
+                        9.0,
+                    )),
+            )
+            .child(
+                material_button("java-editor-random", ButtonVariant::Tonal)
+                    .button_size(ButtonSize::Small)
+                    .icon(button_icon("casino"))
+                    .child("Randomize")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.dialogs.randomize_editor_icon();
+                        cx.notify();
+                    })),
+            );
+
+        // Background palette swatches.
+        let mut bg_grid = div().flex().flex_row().flex_wrap().gap(rem(8.0));
+        for (i, hex) in ICON_BACKGROUNDS.iter().enumerate() {
+            let selected = i == bg_idx;
+            let view_bg = view.clone();
+            let mut swatch = div()
+                .size_full()
+                .rounded(px(12.0))
+                .bg(hex_rgba(*hex, 1.0))
+                .flex()
+                .items_center()
+                .justify_center();
+            if selected {
+                swatch = swatch.child(
+                    div()
+                        .size(px(22.0))
+                        .rounded_full()
+                        .bg(hex_rgba(0x211A2E, 0.72))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(role_icon("check", 15.0, ColorRole::ON_PRIMARY)),
+                );
+            }
+            bg_grid = bg_grid.child(
+                MaterialCard::new(format!("java-editor-bg-{i}"), CardVariant::Filled)
+                    .selected(selected)
+                    .rounded(px(14.0))
+                    .w(px(44.0))
+                    .h(px(44.0))
+                    .p(px(3.0))
+                    .accessibility_label(format!("Background color {}", i + 1))
+                    .on_click(move |_, _, cx| {
+                        let _ = view_bg.update(cx, |this, cx| {
+                            this.dialogs.editor_bg_idx = i;
+                            cx.notify();
+                        });
+                    })
+                    .child(swatch),
+            );
+        }
+
+        // Symbol grid.
+        let mut symbol_grid = div().flex().flex_row().flex_wrap().gap(rem(7.0));
+        for (i, sym_name) in ICON_SYMBOLS.iter().enumerate() {
+            let selected = i == symbol_idx && image.is_none();
+            let view_sym = view.clone();
+            let mut tile = div()
+                .size_full()
+                .rounded(px(12.0))
+                .bg(if selected {
+                    color(ColorRole::SECONDARY_CONTAINER)
+                } else {
+                    color(ColorRole::SURFACE_CONTAINER_HIGH)
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(role_icon(
+                    sym_name,
+                    22.0,
+                    if selected {
+                        ColorRole::ON_SECONDARY_CONTAINER
+                    } else {
+                        ColorRole::ON_SURFACE_VARIANT
+                    },
+                ));
+            if selected {
+                tile = tile.child(
+                    div()
+                        .absolute()
+                        .top(px(2.0))
+                        .right(px(2.0))
+                        .size(px(13.0))
+                        .rounded_full()
+                        .bg(color(ColorRole::PRIMARY))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(role_icon("check", 9.0, ColorRole::ON_PRIMARY)),
+                );
+            }
+            symbol_grid = symbol_grid.child(
+                MaterialCard::new(format!("java-editor-symbol-{i}"), CardVariant::Filled)
+                    .selected(selected)
+                    .rounded(px(14.0))
+                    .w(px(44.0))
+                    .h(px(44.0))
+                    .p(px(3.0))
+                    .accessibility_label(*sym_name)
+                    .on_click(move |_, _, cx| {
+                        let _ = view_sym.update(cx, |this, cx| {
+                            this.dialogs.editor_symbol_idx = i;
+                            this.dialogs.editor_image = None;
+                            cx.notify();
+                        });
+                    })
+                    .child(tile),
+            );
+        }
+
+        let body = div()
+            .flex()
+            .flex_row()
+            .gap(rem(18.0))
+            .px(rem(24.0))
+            .pt(rem(8.0))
+            .pb(rem(8.0))
+            .child(
+                div()
+                    .w(px(160.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(rem(10.0))
+                    .child(preview),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(rem(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(rem(8.0))
+                            .child(
+                                m3_type(div(), TypeRole::TitleSmall)
+                                    .text_color(color(ColorRole::ON_SURFACE))
+                                    .child("Background"),
+                            )
+                            .child(bg_grid),
+                    )
+                    .child(MaterialDivider::new("java-editor-divider"))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(rem(8.0))
+                            .child(
+                                m3_type(div(), TypeRole::TitleSmall)
+                                    .text_color(color(ColorRole::ON_SURFACE))
+                                    .child("Symbol"),
+                            )
+                            .child(symbol_grid),
+                    ),
+            );
+
+        let view_dialog = view.clone();
+        MaterialDialog::new("java-icon-editor-dialog")
+            .size(DialogSize::Medium)
+            .width(560.0)
+            .headline("Icon editor")
+            .close_button("Close")
+            .animation(DialogAnimation::SlideUp)
+            .modal(self.dialogs.icon_editor_open)
+            .content(body)
+            .action(
+                material_button("java-editor-cancel", ButtonVariant::Text)
+                    .icon(button_icon("close"))
+                    .child("Cancel")
+                    .on_click(cx.listener(|this, _, _, cx| this.close_icon_editor(cx))),
+            )
+            .action(
+                material_button("java-editor-save", ButtonVariant::Filled)
+                    .icon(button_icon("save"))
+                    .child("Save icon")
+                    .on_click(cx.listener(|this, _, _, cx| this.save_icon_editor(cx))),
+            )
+            .on_dismiss(move |_window, cx| {
+                let _ = view_dialog.update(cx, |this, cx| this.close_icon_editor(cx));
+            })
+    }
+
+    pub(super) fn render_import_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let input = self.ensure_import_path_input(window, cx);
+        if let Some(path) = self.dialogs.pending_import_path.take() {
+            let value = path.to_string_lossy().to_string();
+            input.update(cx, |state, cx| {
+                state.set_value(value, window, cx);
+            });
+        }
+        let view = cx.entity().downgrade();
+
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(rem(12.0))
+            .px(rem(24.0))
+            .pt(rem(8.0))
+            .pb(rem(8.0))
+            .child(
+                m3_type(div(), TypeRole::TitleMedium)
+                    .text_color(color(ColorRole::ON_SURFACE))
+                    .child("Launcher instances"),
+            );
+
+        if !self.dialogs.import_paths.is_empty() {
+            let mut list = div().flex().flex_col().gap(rem(8.0));
+            for (i, path) in self.dialogs.import_paths.iter().enumerate() {
+                let view_row = view.clone();
+                list = list.child(
+                    MaterialCard::new(format!("java-import-row-{i}"), CardVariant::Filled)
+                        .rounded(px(16.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(rem(8.0))
+                                .px(rem(12.0))
+                                .py(rem(8.0))
+                                .child(role_icon("folder", 20.0, ColorRole::PRIMARY))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .child(
+                                            m3_type(div(), TypeRole::BodyMedium)
+                                                .text_color(color(ColorRole::ON_SURFACE))
+                                                .whitespace_nowrap()
+                                                .text_ellipsis()
+                                                .child(path.to_string_lossy().to_string()),
+                                        ),
+                                )
+                                .child(
+                                    IconButton::new(
+                                        format!("java-import-remove-{i}"),
+                                        button_icon("close"),
+                                        "Remove launcher path",
+                                    )
+                                    .button_size(ButtonSize::ExtraSmall)
+                                    .on_click(move |_, _, cx| {
+                                        let _ = view_row.update(cx, |this, cx| {
+                                            if i < this.dialogs.import_paths.len() {
+                                                this.dialogs.import_paths.remove(i);
+                                                cx.notify();
+                                            }
+                                        });
+                                    }),
+                                ),
+                        ),
+                );
+            }
+            body = body.child(list);
+        }
+
+        if !self.dialogs.import_add_mode {
+            body = body.child(
+                material_button("java-import-add-path", ButtonVariant::Outlined)
+                    .w_full()
+                    .button_size(ButtonSize::Medium)
+                    .icon(button_icon("add"))
+                    .child("Add launcher path")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.dialogs.import_add_mode = true;
+                        cx.notify();
+                    })),
+            );
+        } else {
+            body = body.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(rem(8.0))
+                    .child(
+                        IconButton::new(
+                            "java-import-pick-folder",
+                            button_icon("folder_open"),
+                            "Choose launcher folder",
+                        )
+                        .variant(IconButtonVariant::Tonal)
+                        .button_size(ButtonSize::Small)
+                        .on_click(cx.listener(|this, _, _, cx| this.pick_import_folder(cx))),
+                    )
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            TextField::new("java-import-path-input", &input)
+                                .w_full()
+                                .variant(TextFieldVariant::Outlined)
+                                .shape(TextFieldShape::Rounded),
+                        ),
+                    )
+                    .child(
+                        material_button("java-import-add-confirm", ButtonVariant::Filled)
+                            .button_size(ButtonSize::Medium)
+                            .child("Add")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.add_import_path(window, cx);
+                            })),
+                    ),
+            );
+        }
+
+        // m3/5: fixed-height status slot so the import status never shifts the
+        // rows above it.
+        body = body.child(
+            div()
+                .min_h(rem(20.0))
+                .flex()
+                .flex_col()
+                .justify_center()
+                .when_some(
+                    status_line(self.dialogs.status.clone(), self.dialogs.status_error),
+                    |el, s| el.child(s),
+                ),
+        );
+
+        let view_dialog = view;
+        MaterialDialog::new("java-import-dialog")
+            .size(DialogSize::Medium)
+            .width(560.0)
+            .headline("Import instance")
+            .close_button("Close")
+            .animation(DialogAnimation::SlideUp)
+            .modal(self.dialogs.import_open)
+            .content(body)
+            .action(
+                material_button("java-import-back", ButtonVariant::Text)
+                    .icon(button_icon("arrow_back"))
+                    .child("Back")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this.dialogs.import_add_mode {
+                            this.dialogs.import_add_mode = false;
+                            cx.notify();
+                        } else {
+                            this.close_import_dialog(cx);
+                        }
+                    })),
+            )
+            .action(
+                material_button("java-import-submit", ButtonVariant::Filled)
+                    .icon(button_icon("download"))
+                    .child(if self.dialogs.importing {
+                        "Importing…"
+                    } else {
+                        "Import"
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| this.submit_import(cx))),
+            )
+            .on_dismiss(move |_window, cx| {
+                let _ = view_dialog.update(cx, |this, cx| this.close_import_dialog(cx));
+            })
+    }
+}

@@ -1,0 +1,83 @@
+# Builds the Horizon (Meridian) Android port APK for arm64-v8a.
+#
+# Heavy job: compiles the Horizon workspace natively (host mod tools +
+# aarch64 game library). Triggers only on changes under Android/Horizon/ or
+# this workflow file. The build steps live in Android/Horizon/ci/build-apk.sh
+# (Linux port of the upstream packaging/android/Build-Apk.ps1).
+#
+# Ported from Astral-Ports `.github/workflows/horizon-android-build.yml`
+# when the Android ports were merged into this repository (Astral-Ports used
+# the SHA-256 git object format; this repo is SHA-1, so the manual
+# SHA-256-aware checkout is replaced with `actions/checkout`).
+
+name: horizon-android-build
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Android/Horizon/**"
+      - ".github/workflows/horizon-android-build.yml"
+  pull_request:
+    paths:
+      - "Android/Horizon/**"
+      - ".github/workflows/horizon-android-build.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build Horizon debug APK (arm64-v8a)
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Rust toolchain
+        # 1.99.1 mirrors upstream's tools/ci/rust-version (that directory is
+        # trimmed from this mirror); bump it here when re-vendoring upstream.
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup default 1.99.1
+          rustup target add aarch64-linux-android
+          # cargo-horizon-mod wasm-std builds the wasm standard library from
+          # the toolchain's source distribution.
+          rustup component add rust-src
+          rustc --version
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Install Android SDK packages
+        # ubuntu-latest ships the Android SDK preinstalled (ANDROID_HOME);
+        # use the preinstalled sdkmanager, same as android-build.yml.
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" >/dev/null
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+
+      - name: Disk before build
+        run: df -h /
+
+      # Build with the default target dir (Android/Horizon/source/target) —
+      # /mnt is not writable on hosted runners (first run failed with
+      # "mkdir: Permission denied" on mkdir -p /mnt/horizon-target).
+      - name: Build APK (dev, profile fast)
+        run: |
+          Android/Horizon/ci/build-apk.sh fast
+          mkdir -p Android/Horizon/dist
+          cp Android/Horizon/source/target/android/meridian-dev-arm64-v8a.apk Android/Horizon/dist/
+          df -h /
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Horizon-debug-apk
+          path: Android/Horizon/dist/meridian-dev-arm64-v8a.apk
+          if-no-files-found: error

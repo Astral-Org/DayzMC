@@ -1,0 +1,45 @@
+use anyhow::Result;
+use gpui_kit::*;
+use gpui_kit_material::{
+    color::themes::{Contrast, ThemeId, ThemeMode},
+    theme,
+};
+
+use crate::ui::root::RootView;
+
+pub fn run() -> Result<()> {
+    tracing::info!("opening login screen");
+
+    if let Err(e) = crate::deps::check_dependencies() {
+        tracing::error!("\n\n{}\n\n", e);
+        eprintln!("\n\n{}\n\n", e);
+        std::process::exit(1);
+    }
+
+    gpui_kit::application()
+        .with_assets(crate::assets::LauncherAssets::new())
+        .run(|cx| {
+            gpui_kit::init(cx);
+            gpui_kit_material::init(cx);
+
+            // Initialize the dark theme
+            let scheme = ThemeId::Baseline.scheme(ThemeMode::Dark, Contrast::Standard);
+            theme::init_component_theme(scheme, 1.0, cx);
+
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                        None,
+                        size(px(1100.0), px(720.0)),
+                        cx,
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |_window, cx| cx.new(|cx| RootView::new(cx)),
+            )
+            .expect("failed to open window");
+        });
+
+    Ok(())
+}

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Matches SURFACE (0x10141C) from the desktop launcher's M3 dark palette. -->
+    <color name="dayz_surface">#FF10141C</color>
+</resources>
