@@ -162,3 +162,25 @@ Audit of element-heavy surfaces:
 | 17.12.26/19-6 | Home: M3E rotating shape background animation |
 | 17.12.26/19-7 | CI: remove auto Android APK builds (manual dispatch only) |
 | 17.12.26/19-8 | Super check: icon worker shutdown, icon cache bound, leak fixes |
+
+## Status — completed 17.12.26 (commits 19-1 … 19-8)
+
+| Item | State |
+| --- | --- |
+| §1 Discover dropdowns + layout + virtualization + bigger catalog | done (`19-1`) |
+| §2 3D player with skin PNG apply + drag rotate | done (`19-2`) |
+| §3 Fullscreen version picker + loader version lists | done (`19-3`) |
+| §4 Microsoft purple login identity; offline gating verified | done (`19-4`) |
+| §5 Account chip + dropdown + account manager | done (`19-5`) |
+| §6 Home M3E rotating shape background | done (`19-6`) |
+| §7 Auto Android APK CI removed (manual dispatch only) | done (`19-7`) |
+| §8 Super check: thread-leak fix, cache bound, row heights, dead code | done (`19-8`) |
+
+Notes:
+
+- The login screen's device-code channel was never polled (the code and
+  sign-in status never appeared); `19-5` fixes it with a 500 ms poll loop and
+  auto-advance into the launcher on success.
+- Icon worker threads lived forever blocked on the queue condvar; they now
+  shut down when the client view is dropped.
+- Animated GIF project icons are pinned to their first frame (repaint cost).
