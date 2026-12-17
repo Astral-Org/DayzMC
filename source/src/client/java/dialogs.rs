@@ -133,6 +133,8 @@ pub(super) struct JavaDialogs {
     pub search_results_total: usize,
     pub search_results_query: String,
     pub search_results_dirty: bool,
+    /// Generation counter for the catalog search debounce (perf/1).
+    pub search_debounce_gen: usize,
 
     pub icon_seed: u32,
     pub icon_bg_idx: usize,
@@ -180,6 +182,7 @@ impl JavaDialogs {
             search_results_total: 0,
             search_results_query: String::new(),
             search_results_dirty: true,
+            search_debounce_gen: 0,
             icon_seed: 0x1234_5678,
             icon_bg_idx: 2,
             icon_symbol_idx: 0,
@@ -416,9 +419,23 @@ impl JavaClientView {
                 let value = input.read(cx).value().to_string();
                 if this.dialogs.search_query != value {
                     this.dialogs.search_query = value;
-                    this.dialogs.search_results_dirty = true;
-                    let now = this.now_ms();
-                    this.note_content_changed(now);
+                    // perf/1: a keystroke must not restart the entrance
+                    // stagger; the catalog search itself is debounced.
+                    this.dialogs.search_debounce_gen =
+                        this.dialogs.search_debounce_gen.wrapping_add(1);
+                    let gen = this.dialogs.search_debounce_gen;
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(180))
+                            .await;
+                        let _ = this.update(cx, |this, cx| {
+                            if this.dialogs.search_debounce_gen == gen {
+                                this.dialogs.search_results_dirty = true;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
                     cx.notify();
                 }
             })
@@ -953,13 +970,15 @@ impl JavaClientView {
 
         let trimmed = query.trim().to_string();
         if !trimmed.is_empty() {
-            if self.dialogs.search_results_dirty
-                || self.dialogs.search_results_query != trimmed
-            {
-                let all = self.catalog.search_all(&trimmed);
-                self.dialogs.search_results_total = all.len();
+            // perf/1: only re-filter when the debounced search actually marked
+            // the results dirty — not on every keystroke render.
+            if self.dialogs.search_results_dirty {
+                // perf/2: search_all clones only the top 16 matches now and
+                // reports the total separately.
+                let (all, total_matches) = self.catalog.search_all(&trimmed);
+                self.dialogs.search_results_total = total_matches;
                 self.dialogs.search_results =
-                    all.into_iter().take(16).map(Rc::new).collect();
+                    all.into_iter().map(Rc::new).collect();
                 self.dialogs.search_results_query = trimmed.clone();
                 self.dialogs.search_results_dirty = false;
             }

@@ -113,18 +113,22 @@ impl CatalogCache {
             .chain(self.curseforge_mods.iter())
     }
 
-    pub fn search_all(&self, query: &str) -> Vec<CatalogItem> {
+    /// Search across every cached project. Returns `(top_matches, total)`.
+    /// perf/2: filter and sort on references, then clone only the top 16
+    /// instead of cloning every matching item (full structs).
+    pub fn search_all(&self, query: &str) -> (Vec<CatalogItem>, usize) {
         let needle = query.trim().to_lowercase();
         if needle.is_empty() {
-            return Vec::new();
+            return (Vec::new(), 0);
         }
-        let mut out: Vec<CatalogItem> = self
+        let mut refs: Vec<&CatalogItem> = self
             .all_projects()
             .filter(|item| item.matches(&needle))
-            .cloned()
             .collect();
-        out.sort_by(|a, b| b.downloads.cmp(&a.downloads).then_with(|| a.title.cmp(&b.title)));
-        out
+        let total = refs.len();
+        refs.sort_by(|a, b| b.downloads.cmp(&a.downloads).then_with(|| a.title.cmp(&b.title)));
+        let out = refs.into_iter().take(16).cloned().collect();
+        (out, total)
     }
 }
 
