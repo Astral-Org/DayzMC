@@ -26,6 +26,15 @@ pub fn run() -> Result<()> {
             let scheme = ThemeId::Baseline.scheme(ThemeMode::Dark, Contrast::Standard);
             theme::init_component_theme(scheme, 1.0, cx);
 
+            // QoL: "Press N to quick create an instance" (Java client Home).
+            // Active only in the JavaClient context, never while typing in an
+            // input (`!Input`), so the Discover search field is unaffected.
+            cx.bind_keys([KeyBinding::new(
+                "n",
+                crate::client::java::CreateInstanceQuick,
+                Some("JavaClient && !Input"),
+            )]);
+
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::centered(

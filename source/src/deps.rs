@@ -163,3 +163,24 @@ pub fn check_dependencies() -> Result<(), String> {
         }
     }
 }
+
+/// Locate a Java runtime for the Java engine: `$JAVA_HOME/bin/java` first,
+/// then `java` on `PATH`. Used by the Home page to warn when no JDK is
+/// installed (the README requires JDK 17 or 21).
+pub fn find_java_runtime() -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+
+    let exe = if cfg!(windows) { "java.exe" } else { "java" };
+
+    if let Ok(java_home) = std::env::var("JAVA_HOME") {
+        let candidate = PathBuf::from(java_home).join("bin").join(exe);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+
+    let path = std::env::var("PATH").ok()?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(exe))
+        .find(|candidate| candidate.is_file())
+}

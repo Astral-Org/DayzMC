@@ -493,7 +493,7 @@ impl JavaClientView {
         tracing::info!("Switched to offline session for {}", name);
         self.dialogs.account_open = false;
         self.dialogs.account_status = None;
-        self.notice = Some((format!("Playing offline as {name}"), false));
+        self.set_notice(format!("Playing offline as {name}"), false, cx);
         cx.notify();
     }
 
@@ -780,8 +780,8 @@ impl JavaClientView {
                 match result {
                     Ok(dir) => {
                         tracing::info!("Created instance '{}' at {}", name, dir.display());
-                        this.dialogs.status = Some(format!("Created instance: {name}"));
-                        this.dialogs.status_error = false;
+                        this.refresh_instances();
+                        this.set_notice(format!("Created instance {name}"), false, cx);
                         this.close_create_dialog(cx);
                     }
                     Err(e) => {
@@ -1007,10 +1007,13 @@ impl JavaClientView {
                 match result {
                     Ok(imported) => {
                         tracing::info!("Imported {} instance(s)", imported.len());
+                        this.refresh_instances();
                         this.dialogs.import_paths.clear();
-                        this.dialogs.status =
-                            Some(format!("Imported {} instance(s).", imported.len()));
-                        this.dialogs.status_error = false;
+                        this.set_notice(
+                            format!("Imported {} instance(s).", imported.len()),
+                            false,
+                            cx,
+                        );
                         this.close_import_dialog(cx);
                     }
                     Err(e) => {

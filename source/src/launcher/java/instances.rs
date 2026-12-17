@@ -113,6 +113,34 @@ pub fn create_java_instance(cfg: &InstanceConfig) -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// Load every Java instance under `launcher/java/instances/`, newest first.
+/// Missing folders or unreadable `instance.json` files are skipped silently —
+/// the Home list is informational, not an integrity check.
+pub fn load_java_instances() -> Vec<InstanceConfig> {
+    let Ok(base) = config::java_instances_dir() else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(&base) else {
+        return Vec::new();
+    };
+    let mut out: Vec<InstanceConfig> = entries
+        .flatten()
+        .map(|entry| entry.path().join("instance.json"))
+        .filter(|path| path.is_file())
+        .filter_map(|path| {
+            let raw = std::fs::read_to_string(&path).ok()?;
+            serde_json::from_str::<InstanceConfig>(&raw)
+                .map_err(|e| {
+                    tracing::warn!("Skipping malformed instance {}: {e}", path.display());
+                    e
+                })
+                .ok()
+        })
+        .collect();
+    out.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    out
+}
+
 /// Collect candidate instance folders from an external launcher path.
 fn discover_external_instances(path: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();

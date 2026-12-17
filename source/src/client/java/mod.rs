@@ -30,9 +30,25 @@ mod skins;
 use dialogs::JavaDialogs;
 use skins::SkinState;
 
+// QoL: the Home page hint says "Press N to quick create an instance".
+// This action implements it; `app.rs` binds it to `n` in the `JavaClient`
+// context (excluded while typing in inputs — `!Input`).
+actions!(java_client, [CreateInstanceQuick]);
+
 pub(super) const FALLBACK_GAME_VERSIONS: [&str; 8] = [
     "26.4", "26.3", "26.2", "26.1", "1.21.4", "1.21.3", "1.21.1", "1.20.1",
 ];
+
+/// Result of the background JDK probe shown on the Home page.
+#[derive(Clone, Debug)]
+enum JavaRuntimeState {
+    /// Probe still running.
+    Unknown,
+    /// `java` found (path logged by the probe).
+    Found,
+    /// No JDK/JRE detected — Home shows a warning card.
+    Missing,
+}
 
 // ─── Material helpers ───────────────────────────────────────────────────────
 
@@ -295,10 +311,20 @@ pub struct JavaClientView {
     loading_cf_mods: bool,
     loading_cf_modpacks: bool,
     fetch_errors: Vec<String>,
+    /// Generation counter for the notice auto-dismiss timer: a bumped
+    /// generation cancels the pending clear (new notice or manual dismiss).
     notice: Option<(String, bool)>,
+    notice_gen: usize,
     /// perf/4: busy flag while a catalog install runs on the background
     /// executor.
     installing: bool,
+
+    // QoL: Java instances shown on the Home page (newest first), plus the
+    // background JDK probe.
+    instances: Vec<InstanceConfig>,
+    java_runtime: JavaRuntimeState,
+    jdk_warning_dismissed: bool,
+    focus_handle: FocusHandle,
 
     // Content entrance stagger.
     content_anim_start_ms: f64,
@@ -408,13 +434,43 @@ impl JavaClientView {
             loading_cf_modpacks: false,
             fetch_errors: Vec::new(),
             notice: None,
+            notice_gen: 0,
             installing: false,
+            instances: instances::load_java_instances(),
+            java_runtime: JavaRuntimeState::Unknown,
+            jdk_warning_dismissed: false,
+            focus_handle: cx.focus_handle(),
             content_anim_start_ms: now,
             dialogs,
             skin_state: SkinState::new(now),
             entrance_hero: M3Motion::spatial(0.0, now),
             entrance_footer: M3Motion::spatial(0.0, now),
         };
+
+        // QoL: probe for a JDK/JRE on the background executor; Home shows a
+        // dismissible warning card while none is found (README: JDK 17/21).
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async move { crate::deps::find_java_runtime() })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.java_runtime = match found {
+                    Some(path) => {
+                        let path = path.to_string_lossy().to_string();
+                        tracing::info!("Java runtime found: {path}");
+                        JavaRuntimeState::Found
+                    }
+                    None => {
+                        tracing::warn!("No Java runtime found (JAVA_HOME/PATH)");
+                        JavaRuntimeState::Missing
+                    }
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+
         view.start_fetch(cx);
         view
     }
@@ -481,6 +537,41 @@ impl JavaClientView {
             || self.loading_mr_modpacks
             || self.loading_cf_mods
             || self.loading_cf_modpacks
+    }
+
+    /// Set the notice banner message. Success notices auto-dismiss after
+    /// ~6s; error notices stay until replaced or dismissed manually.
+    pub(super) fn set_notice(
+        &mut self,
+        msg: impl Into<String>,
+        is_error: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.notice = Some((msg.into(), is_error));
+        self.notice_gen = self.notice_gen.wrapping_add(1);
+        let gen = self.notice_gen;
+        if !is_error {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(6_000))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.notice_gen == gen {
+                        this.notice = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    /// Re-scan `launcher/java/instances/` so the Home list reflects new,
+    /// imported or installed instances. Cheap (a directory scan of small
+    /// JSON files); called after create/import/install land.
+    pub(super) fn refresh_instances(&mut self) {
+        self.instances = instances::load_java_instances();
     }
 
     fn loading_for(&self, source: CatalogSource, kind: CatalogKind) -> bool {
@@ -914,8 +1005,7 @@ impl JavaClientView {
         self.installing = true;
         let title = item.title.clone();
         let loader_label = loader;
-        self.notice = Some((format!("Installing {title}…"), false));
-        cx.notify();
+        self.set_notice(format!("Installing {title}…"), false, cx);
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -926,18 +1016,88 @@ impl JavaClientView {
                 match result {
                     Ok(dir) => {
                         tracing::info!("Installed {} at {}", title, dir.display());
-                        this.notice =
-                            Some((format!("Installed {} • {} {}", title, loader_label, version), false));
+                        this.refresh_instances();
+                        this.set_notice(
+                            format!("Installed {} • {} {}", title, loader_label, version),
+                            false,
+                            cx,
+                        );
                     }
                     Err(e) => {
                         tracing::error!("Failed to install {}: {e}", title);
-                        this.notice = Some((format!("Could not install {}: {e}", title), true));
+                        this.set_notice(format!("Could not install {}: {e}", title), true, cx);
                     }
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Shared notice banner (Home + Discover). Success notices auto-dismiss
+    /// (see `set_notice`); every notice can be closed manually.
+    fn render_notice_banner(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (msg, is_error) = self.notice.clone()?;
+        let role_bg = if is_error {
+            ColorRole::ERROR_CONTAINER
+        } else {
+            ColorRole::SECONDARY_CONTAINER
+        };
+        let role_fg = if is_error {
+            ColorRole::ON_ERROR_CONTAINER
+        } else {
+            ColorRole::ON_SECONDARY_CONTAINER
+        };
+        Some(
+            MaterialCard::new("java-notice-banner", CardVariant::Filled)
+                .rounded(px(16.0))
+                .w_full()
+                .px(rem(12.0))
+                .py(px(8.0))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(rem(8.0))
+                        .child(
+                            div()
+                                .size(px(24.0))
+                                .rounded_full()
+                                .bg(color(role_bg))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(role_icon(
+                                    if is_error { "error" } else { "check" },
+                                    15.0,
+                                    role_fg,
+                                )),
+                        )
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                m3_type(div(), TypeRole::LabelLarge)
+                                    .text_color(color(ColorRole::ON_SURFACE))
+                                    .child(msg),
+                            ),
+                        )
+                        .child(
+                            IconButton::new(
+                                "java-notice-close",
+                                button_icon("close"),
+                                "Dismiss notice",
+                            )
+                            .button_size(ButtonSize::Small)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.notice = None;
+                                this.notice_gen = this.notice_gen.wrapping_add(1);
+                                cx.notify();
+                            })),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     fn render_home(&mut self, now_ms: f64, cx: &mut Context<Self>) -> AnyElement {
@@ -1087,6 +1247,207 @@ impl JavaClientView {
                     .on_click(cx.listener(|this, _, _, cx| this.open_import_dialog(cx))),
             );
 
+        // QoL: JDK probe warning — dismissible, shows while no Java runtime
+        // is found (see `find_java_runtime`).
+        let jdk_warning: Option<AnyElement> =
+            if matches!(self.java_runtime, JavaRuntimeState::Missing)
+                && !self.jdk_warning_dismissed
+            {
+                Some(
+                    MaterialCard::new("java-jdk-warning", CardVariant::Filled)
+                        .rounded(px(16.0))
+                        .w(px(560.0))
+                        .px(rem(12.0))
+                        .py(px(8.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(rem(8.0))
+                                .child(role_icon("warning", 16.0, ColorRole::ERROR))
+                                .child(
+                                    div().flex_1().min_w_0().child(
+                                        m3_type(div(), TypeRole::BodySmall)
+                                            .text_color(color(ColorRole::ON_SURFACE))
+                                            .child(
+                                                "No Java runtime found — install JDK 17 or \
+                                                 21 to play Minecraft.",
+                                            ),
+                                    ),
+                                )
+                                .child(
+                                    IconButton::new(
+                                        "java-jdk-close",
+                                        button_icon("close"),
+                                        "Dismiss Java runtime warning",
+                                    )
+                                    .button_size(ButtonSize::Small)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.jdk_warning_dismissed = true;
+                                        cx.notify();
+                                    })),
+                                ),
+                        )
+                        .into_any_element(),
+                )
+            } else {
+                None
+            };
+
+        // QoL: "Your instances" rail, refreshed after create/import/install
+        // (`refresh_instances`).
+        let instance_count = self.instances.len();
+        let instance_cards: Vec<AnyElement> = self
+            .instances
+            .iter()
+            .enumerate()
+            .map(|(idx, cfg)| {
+                let bg = cfg
+                    .icon_bg
+                    .as_deref()
+                    .and_then(|hex| {
+                        u32::from_str_radix(hex.trim_start_matches('#'), 16).ok()
+                    })
+                    .unwrap_or(0x6750A4);
+                let symbol_name = cfg.icon_symbol.as_deref().unwrap_or("deployed_code");
+                MaterialCard::new(format!("java-home-instance-{idx}"), CardVariant::Filled)
+                    .rounded(px(16.0))
+                    .w(px(196.0))
+                    .flex_shrink_0()
+                    .p(rem(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(rem(8.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(rem(10.0))
+                                    .child(
+                                        div()
+                                            .size(rem(36.0))
+                                            .rounded(px(13.0))
+                                            .bg(hex_rgba(bg, 1.0))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(
+                                                MaterialIcon::from(symbol(symbol_name))
+                                                    .size(px(19.0))
+                                                    .color(Hsla::from(hex_rgba(0xFFFFFF, 1.0))),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(rem(1.0))
+                                            .child(
+                                                div().overflow_hidden().child(
+                                                    m3_type(div(), TypeRole::TitleSmall)
+                                                        .text_color(color(ColorRole::ON_SURFACE))
+                                                        .child(cfg.name.clone()),
+                                                ),
+                                            )
+                                            .child(
+                                                m3_type(div(), TypeRole::BodySmall)
+                                                    .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                                                    .child(format!(
+                                                        "{} · {}",
+                                                        cfg.loader, cfg.game_version
+                                                    )),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                m3_type(div(), TypeRole::BodySmall)
+                                    .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                                    .child(format!(
+                                        "Created {}",
+                                        relative_time(&cfg.created_at)
+                                    )),
+                            ),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+
+        let instances_section: AnyElement = if instance_cards.is_empty() {
+            div()
+                .w_full()
+                .flex()
+                .justify_center()
+                .pb(rem(16.0))
+                .child(
+                    m3_type(div(), TypeRole::BodySmall)
+                        .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                        .child(
+                            "No instances yet — create one with N, or install from Discover.",
+                        ),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .w_full()
+                .px(rem(24.0))
+                .flex()
+                .flex_col()
+                .gap(rem(8.0))
+                .pb(rem(16.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(rem(8.0))
+                        .child(role_icon(
+                            "inventory_2",
+                            16.0,
+                            ColorRole::ON_SURFACE_VARIANT,
+                        ))
+                        .child(
+                            m3_type(div(), TypeRole::LabelLarge)
+                                .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                                .child("Your instances"),
+                        )
+                        .child(
+                            m3_type(div(), TypeRole::BodySmall)
+                                .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                                .child(format!("({instance_count})")),
+                        ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(rem(12.0))
+                        .children(instance_cards),
+                )
+                .into_any_element()
+        };
+
+        // Shared notice banner (also rendered on Discover).
+        let notice_top: AnyElement = match self.render_notice_banner(cx) {
+            Some(banner) => div()
+                .w_full()
+                .h(px(46.0))
+                .flex()
+                .items_center()
+                .px(rem(24.0))
+                .pt(rem(6.0))
+                .child(banner)
+                .into_any_element(),
+            None => div().h(px(10.0)).into_any_element(),
+        };
+
         div()
             .flex_1()
             .h_full()
@@ -1098,6 +1459,7 @@ impl JavaClientView {
                     .size_full()
                     .flex()
                     .flex_col()
+                    .child(notice_top)
                     .child(
                         div()
                             .flex_1()
@@ -1107,9 +1469,12 @@ impl JavaClientView {
                             .items_center()
                             .justify_center()
                             .px(rem(24.0))
+                            .gap(rem(12.0))
                             .child(hero)
-                            .child(action_block),
+                            .child(action_block)
+                            .when_some(jdk_warning, |el, warning| el.child(warning)),
                     )
+                    .child(instances_section)
                     .child(footer),
             )
             .into_any_element()
@@ -1847,51 +2212,9 @@ impl JavaClientView {
                     ),
             );
 
-        let notice = self.notice.clone();
-        let notice_banner = notice.map(|(msg, is_error)| {
-            let role_bg = if is_error {
-                ColorRole::ERROR_CONTAINER
-            } else {
-                ColorRole::SECONDARY_CONTAINER
-            };
-            let role_fg = if is_error {
-                ColorRole::ON_ERROR_CONTAINER
-            } else {
-                ColorRole::ON_SECONDARY_CONTAINER
-            };
-            MaterialCard::new("java-discover-notice", CardVariant::Filled)
-                .rounded(px(16.0))
-                .w_full()
-                .px(rem(12.0))
-                .py(px(8.0))
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(rem(8.0))
-                        .child(
-                            div()
-                                .size(px(24.0))
-                                .rounded_full()
-                                .bg(color(role_bg))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(role_icon(
-                                    if is_error { "error" } else { "check" },
-                                    15.0,
-                                    role_fg,
-                                )),
-                        )
-                        .child(
-                            m3_type(div(), TypeRole::LabelLarge)
-                                .text_color(color(ColorRole::ON_SURFACE))
-                                .child(msg),
-                        ),
-                )
-        });
+        // Shared notice banner helper (also used on Home); success notices
+        // auto-dismiss and every notice can be closed manually.
+        let notice_banner = self.render_notice_banner(cx);
 
         let mut content = div().flex_1().min_h_0().flex().flex_col();
         // m3/5: fixed-height notice slot so the banner never pushes the list
@@ -2005,6 +2328,14 @@ impl Render for JavaClientView {
             cx.notify();
         }
 
+        // QoL: keep the client root focused so the `n` quick-create binding
+        // works, but never steal focus from inner inputs or open dialogs
+        // (their focus handles live inside this tree, so `contains_focused`
+        // covers them).
+        if !self.focus_handle.contains_focused(window, cx) {
+            window.focus(&self.focus_handle, cx);
+        }
+
         let topbar = self.render_topbar(cx);
         let rail = self.render_rail(cx);
         let center = match self.selected_nav {
@@ -2058,6 +2389,20 @@ impl Render for JavaClientView {
             .relative()
             .overflow_hidden()
             .bg(color(ColorRole::SURFACE))
+            // QoL: keyboard surface for the Java client — hosts the `n`
+            // quick-create binding (see `CreateInstanceQuick`).
+            .track_focus(&self.focus_handle)
+            .key_context("JavaClient")
+            .on_action(cx.listener(|this, _: &CreateInstanceQuick, _window, cx| {
+                // Quick-create only when no other dialog is open.
+                if !this.dialogs.create_open
+                    && !this.dialogs.import_open
+                    && !this.dialogs.account_open
+                    && !this.dialogs.icon_editor_open
+                {
+                    this.open_create_dialog(cx);
+                }
+            }))
             .child(
                 div()
                     .size_full()
