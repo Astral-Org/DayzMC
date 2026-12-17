@@ -4,6 +4,12 @@
 //! (height + corner radius + tint) and the content cross-fade together.
 //! The spring's overshoot past 1.0 IS the bounce — bounce and morph happen
 //! in the same single motion, not as two phases.
+//!
+//! Accents use the Microsoft-style purple family (Fluent / M365 periwinkle
+//! indigo), replacing the previous blue:
+//! - light fill  `0xCFC6FF`   (was `0xB4C5FF` light blue)
+//! - deep ink    `0x2B1C7B`   (was `0x002A78` navy)
+//! - outline     `0x8379A8` / `0xC5BFE3` (was blue-gray pair)
 
 use gpui_kit::base::{spring, Spring};
 use gpui_kit::*;
@@ -142,15 +148,15 @@ impl LoginView {
             &mut self.btn_ms_pill,
             |v: &mut LoginView| &mut v.btn_ms_pill,
             M3PillVariant::Filled {
-                bg: 0xB4C5FF,
-                fg: 0x002A78,
+                bg: 0xCFC6FF,
+                fg: 0x2B1C7B,
             },
             Some(480.0),
             52.0,
             now_ms,
             div()
                 .text_size(px(15.0))
-                .text_color(rgba_hex(0x002A78, 1.0))
+                .text_color(rgba_hex(0x2B1C7B, 1.0))
                 .child("Sign in with Microsoft"),
             |this, _window, cx| {
                 this.navigate_to(LoginScreen::Microsoft, cx);
@@ -164,15 +170,15 @@ impl LoginView {
             |v: &mut LoginView| &mut v.btn_offline_pill,
             M3PillVariant::Outlined {
                 bg: 0x000000,
-                border: 0x7A8296,
-                fg: 0xB6C0D6,
+                border: 0x8379A8,
+                fg: 0xC5BFE3,
             },
             Some(480.0),
             50.0,
             now_ms,
             div()
                 .text_size(px(14.5))
-                .text_color(rgba_hex(0xB6C0D6, 0.92))
+                .text_color(rgba_hex(0xC5BFE3, 0.92))
                 .child("Sign in with Offline Account"),
             |this, _window, cx| {
                 this.navigate_to(LoginScreen::Offline, cx);
@@ -184,13 +190,13 @@ impl LoginView {
             "login-btn-notnow",
             &mut self.btn_notnow_pill,
             |v: &mut LoginView| &mut v.btn_notnow_pill,
-            M3PillVariant::Text { fg: 0xB4C5FF },
+            M3PillVariant::Text { fg: 0xCFC6FF },
             Some(160.0),
             44.0,
             now_ms,
             div()
                 .text_size(px(14.0))
-                .text_color(rgba_hex(0xB4C5FF, 1.0))
+                .text_color(rgba_hex(0xCFC6FF, 1.0))
                 .child("Not now"),
             |this, _window, cx| {
                 if let Some(parent) = this.parent.upgrade() {

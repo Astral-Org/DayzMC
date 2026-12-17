@@ -7,6 +7,7 @@ use gpui_kit_material::prelude::*;
 
 use super::{LoginScreen, LoginView};
 use crate::auth;
+use crate::ui::components::m3_pill::rgba_hex;
 
 pub struct OfflineLogin {
     parent: WeakEntity<LoginView>,
@@ -113,6 +114,10 @@ impl Render for OfflineLogin {
                     .mt(px(16.0))
                     .child(div().w_full().child(
                         material_button("login-btn", ButtonVariant::Filled)
+                            // Microsoft-style purple accents (see login/mod.rs
+                            // header): same family as the welcome page.
+                            .bg(rgba_hex(0xCFC6FF, 1.0))
+                            .text_color(rgba_hex(0x2B1C7B, 1.0))
                             .child("Play Offline")
                             .on_click(cx.listener(|this, _, _, cx| this.play_offline(cx))),
                     ))
