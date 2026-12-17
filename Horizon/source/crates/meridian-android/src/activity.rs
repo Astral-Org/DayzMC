@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Ludovic Marie and the Horizon contributors.
 // SPDX-License-Identifier: MIT
-//! Calls into `MeridianActivity` (`packaging/android/java`), for what the NDK can't do. Adapted
+//! Calls into `MeridianActivity` (`src/android/lib/apk/java`), for what the NDK can't do. Adapted
 //! from Starling's `with_activity` and `capture_pointer` (`crates/horizon-client/src/android.rs`)
 //! at 5432370d5736.
 use jni::objects::{JObject, JString, JValue};

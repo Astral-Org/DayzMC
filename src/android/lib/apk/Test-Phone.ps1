@@ -9,7 +9,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-$root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
+# The packaging library (this folder) lives at src/android/lib/apk/ in the
+# DayzMC tree; the Horizon cargo workspace it inspects is at
+# <repo>/Horizon/source.
+$root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../../../Horizon/source')).Path
 if (!$Apk) { $Apk = Join-Path $root 'target/android/meridian-dev-arm64-v8a.apk' }
 $Apk = (Resolve-Path -LiteralPath $Apk).Path
 if (!$env:ANDROID_HOME) { throw 'Set ANDROID_HOME to the Android SDK directory.' }

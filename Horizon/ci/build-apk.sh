@@ -2,7 +2,9 @@
 # Builds the Horizon (Meridian) Android APK on Linux.
 #
 # This is the Astral-droid CI port of the upstream Windows build script
-# (source/packaging/android/Build-Apk.ps1): same cargo-ndk native build of the
+# (src/android/lib/apk/Build-Apk.ps1 — the android packaging library moved
+# out of Horizon/source/packaging into the launcher's src/android/lib):
+# same cargo-ndk native build of the
 # `meridian-android` cdylib, same builtin WASM mod bundle, same aapt2/d8/
 # zipalign/apksigner packaging with 16 KB page alignment. Dev builds package
 # the manifest as-is (`io.github.u10yukine.meridian.dev`); release builds
@@ -22,6 +24,10 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../source" && pwd)"
+# The android packaging library (manifest, res, java, Java-Launcher.c)
+# lives in the DayzMC tree: src/android/lib/apk/.
+REPO_ROOT="$(cd "$HERE/../.." && pwd)"
+APK_LIB="$REPO_ROOT/src/android/lib/apk"
 # All cargo invocations run against the vendored workspace, not the caller's cwd.
 cd "$ROOT"
 
@@ -187,9 +193,9 @@ if [ "$RELEASE" = 1 ]; then
     LIB="$WORK/libmeridian.so"
 fi
 
-"$CLANG" "$ROOT/packaging/android/Java-Launcher.c" -ldl -o "$WORK/libmeridian_java.so"
+"$CLANG" "$APK_LIB/Java-Launcher.c" -ldl -o "$WORK/libmeridian_java.so"
 
-find "$ROOT/packaging/android/java" -name '*.java' > "$WORK/sources.txt"
+find "$APK_LIB/java" -name '*.java' > "$WORK/sources.txt"
 mkdir -p "$WORK/classes"
 javac --release 8 -nowarn -Xlint:-options -classpath "$PLATFORM_JAR" \
     -d "$WORK/classes" @"$WORK/sources.txt"
@@ -197,7 +203,7 @@ find "$WORK/classes" -name '*.class' > "$WORK/classlist.txt"
 "$D8" --release --min-api 26 --lib "$PLATFORM_JAR" --output "$WORK" \
     $(tr '\n' ' ' < "$WORK/classlist.txt")
 
-python3 - "$ROOT/packaging/android/AndroidManifest.xml" "$WORK/AndroidManifest.xml" \
+python3 - "$APK_LIB/AndroidManifest.xml" "$WORK/AndroidManifest.xml" \
     "$CRATE_VERSION" "$RELEASE" "$VERSION_CODE" <<'PYEOF'
 import re, sys
 src, dst, version, release, version_code = (
@@ -219,7 +225,7 @@ if release:
 open(dst, "w", encoding="utf-8").write(xml)
 PYEOF
 
-"$AAPT2" compile --dir "$ROOT/packaging/android/res" -o "$WORK/res.zip"
+"$AAPT2" compile --dir "$APK_LIB/res" -o "$WORK/res.zip"
 "$AAPT2" link -o "$WORK/unsigned.apk" --manifest "$WORK/AndroidManifest.xml" \
     -I "$PLATFORM_JAR" "$WORK/res.zip"
 

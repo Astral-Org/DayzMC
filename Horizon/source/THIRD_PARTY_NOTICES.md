@@ -472,21 +472,21 @@ at 5432370d5736.
 
 `crates/meridian-launcher/src/diagnostics.rs` is adapted from the diagnostic export and redaction of
 Starling's `crates/horizon-client/src/diagnostics.rs` at v0.9.0 (MIT, Copyright (c) 2026 Ludovic Marie
-and the Horizon contributors), and `packaging/android/java/.../MeridianActivity.java`'s `exitReasons`
+and the Horizon contributors), and `src/android/lib/apk/java/.../MeridianActivity.java`'s `exitReasons`
 from its Android exit-history report (`diagnostics/exit_reports.rs`).
 
-`packaging/android/java/io/github/u10yukine/meridian/MeridianActivity.java` and
+`src/android/lib/apk/java/io/github/u10yukine/meridian/MeridianActivity.java` and
 `crates/meridian-android/src/activity.rs` adapt the pointer capture, link opening, restart,
 vibration, active DNS server lookup (`dnsServers` / `horizon_protocol::set_name_servers`) and gyroscope of
-Starling's `packaging/android/java/io/github/juanluci/starling/StarlingActivity.java` and its
+Starling's `src/android/lib/apk/java/io/github/juanluci/starling/StarlingActivity.java` and its
 `with_activity`, `dns_servers`, `gyroscope`, `take_gyro` and `vibrate` (`crates/horizon-client/src/android.rs`), and
-`packaging/android/java/io/github/u10yukine/meridian/RestartActivity.java` adapts the restart in
+`src/android/lib/apk/java/io/github/u10yukine/meridian/RestartActivity.java` adapts the restart in
 Starling's `LauncherActivity.java`, at
 [5432370d5736](https://github.com/starling-client/starling/tree/5432370d573642041585c69b40fb045b27133488).
 
 `crates/meridian-launcher/src/controls_art.rs` and `crates/meridian-launcher/assets/bedrock-controls.json`
 are adapted from Starling's `crates/horizon-client/src/android_control_assets.rs` and
-`packaging/android/bedrock-controls.json`, and the MCPE sprite choice in
+`src/android/lib/apk/bedrock-controls.json`, and the MCPE sprite choice in
 `crates/horizon-client-render/src/touch/draw.rs` from its `android_controls.rs`, at the same
 commit. The control artwork itself is Mojang's
 ([bedrock-samples](https://github.com/Mojang/bedrock-samples)): the app downloads it on the phone
@@ -526,8 +526,8 @@ lifecycle and surface/audio suspension fixes from Starling `v0.9.0` (MIT, commit
 `cbd3d03bf5`, `03857eb52c`, `781c052f47`, `ff17a30b8d`) and Vasysik's Horizon Android
 (`f5cf0231bc`, MIT, for `first_present_mode` and `loading_frame_due`).
 
-`packaging/android/AndroidManifest.xml` (`VIEW`/`SEND` `.hmod` and `.zip` intent filters)
-and `packaging/android/java/io/github/u10yukine/meridian/MeridianActivity.java` (incoming
+`src/android/lib/apk/AndroidManifest.xml` (`VIEW`/`SEND` `.hmod` and `.zip` intent filters)
+and `src/android/lib/apk/java/io/github/u10yukine/meridian/MeridianActivity.java` (incoming
 intent file staging) adapt the file-opening flow from Starling `v0.9.0` (`AndroidManifest.xml`
 and `LauncherActivity.java`, MIT).
 
@@ -536,7 +536,7 @@ queries, and `ANativeWindow_setFrameRate`), `crates/meridian-android/src/activit
 (`max_refresh_rate`), and `MeridianActivity.maxRefreshRate` adapt the Android frame-pacing
 and thermal integration from Starling `v0.9.0` (`crates/horizon-client/src/android.rs`,
 `crates/horizon-client/src/ha_launcher/device_runtime.rs`, and
-`packaging/android/java/io/github/juanluci/starling/StarlingActivity.java`, MIT).
+`src/android/lib/apk/java/io/github/juanluci/starling/StarlingActivity.java`, MIT).
 
 `third_party/wgpu-hal/src/vulkan/relaxed.rs` and `#half` SPIR-V precision relaxation in
 `third_party/wgpu-hal/src/vulkan/device.rs`, together with `crates/horizon-client-render/src/gfx/{adreno,solid_paths,late_sky}.rs`,
@@ -556,12 +556,12 @@ shader-pack compatibility and mobile auto-tuning fixes from Starling `v0.9.0` (M
 
 `fastest_cpu_mhz_in` and RAM-and-clock device tiering in `crates/horizon-client-render/src/phone_defaults.rs` adapt `fastest_core` and system stats from Starling `v0.9.0` (MIT, Copyright (c) 2026 Ludovic Marie and the Horizon contributors, [5432370d5736](https://github.com/starling-client/starling/tree/5432370d573642041585c69b40fb045b27133488)).
 
-`packaging/android/java/io/github/u10yukine/meridian/NativeMods.java`, the native-library boot
-hook in `packaging/android/java/io/github/u10yukine/meridian/MeridianActivity.java`,
+`src/android/lib/apk/java/io/github/u10yukine/meridian/NativeMods.java`, the native-library boot
+hook in `src/android/lib/apk/java/io/github/u10yukine/meridian/MeridianActivity.java`,
 `crates/meridian-android/src/native_mods.rs`, and `tools/meridian_native_build.py` adapt the
 crash-guarded custom native library loader and Android native-mod bundle builder from Starling
 `v0.9.0` (`NativeMods.java`, `StarlingActivity.java`, `crates/horizon-client/src/android.rs`,
-`crates/horizon-client/src/android_lib.rs`, and `packaging/android/mod_build_server.py`, MIT,
+`crates/horizon-client/src/android_lib.rs`, and `src/android/lib/apk/mod_build_server.py`, MIT,
 [5432370d5736](https://github.com/starling-client/starling/tree/5432370d573642041585c69b40fb045b27133488)).
 
 ## PCG3D hash

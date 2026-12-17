@@ -4,7 +4,7 @@ members = ["."]
 # The Horizon engine tree is its own cargo workspace, and the android
 # libraries under src/android (the mobile-java crate) build on their own —
 # neither belongs to the launcher's workspace.
-exclude = ["Horizon", "src/android"]
+exclude = ["Horizon", "src/android/lib/mobile-java"]
 
 [workspace.package]
 version = "0.1.0"

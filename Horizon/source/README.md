@@ -19,7 +19,7 @@
 <p align="center">
   <a href="https://github.com/10yukine/meridian/releases/latest"><strong>Download</strong></a> ·
   <a href="#what-you-can-do"><strong>Features</strong></a> ·
-  <a href="packaging/android/README.md"><strong>Build guide</strong></a> ·
+  <a href="../../src/android/lib/apk/README.md"><strong>Build guide</strong></a> ·
   <a href="CONTRIBUTING.md"><strong>Contributing</strong></a> ·
   <a href="https://github.com/10yukine/Meridian/issues"><strong>Report an issue</strong></a>
 </p>
@@ -58,7 +58,7 @@ You'll need an **ARM64 phone running Android 8.0 or later** with Vulkan support,
 2. Sign in with the Microsoft account that owns Minecraft: Java Edition. Meridian's app registration is allowlisted by Mojang for Minecraft API access.
 3. Select **Play** in the launcher. On first run, Meridian downloads and prepares the game files from Mojang. These files are not part of the APK.
 
-Building from a fresh checkout? The [Android build guide](packaging/android/README.md) lists the required tools and walks through building and testing an APK.
+Building from a fresh checkout? The [Android build guide](../../src/android/lib/apk/README.md) lists the required tools and walks through building and testing an APK.
 
 **Current focus:** Android launcher polish, touch controls, and on-device testing. Meridian uses Horizon's mod system, so don't assume a desktop Java mod or shader will work unchanged.
 

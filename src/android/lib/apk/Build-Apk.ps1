@@ -12,7 +12,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-$root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
+# The packaging library (this folder) lives at src/android/lib/apk/ in the
+# DayzMC tree; the Horizon cargo workspace it builds is at
+# <repo>/Horizon/source.
+$root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../../../Horizon/source')).Path
 $cargoOutput = if ($env:CARGO_TARGET_DIR) {
     [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR, $root)
 } else {

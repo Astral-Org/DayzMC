@@ -66,8 +66,9 @@ Horizon/
     │   └── horizon-*/           # the full Horizon engine (client, world, protocol, mods, ...)
     ├── third_party/          # patched wgpu-hal / winit / naga / mimalloc (see [patch.crates-io])
     ├── mods/                 # builtin WASM mods (logical-zoom, bedrock-hud) + example mod
-    ├── packaging/android/    # AndroidManifest.xml, MeridianActivity.java, Java-Launcher.c,
-    │                         # res/, Build-Apk.ps1 (upstream Windows build), Test-Phone.ps1
+    │                         # (the android packaging library — manifest, MeridianActivity.java,
+    │                         #  res/, Build-Apk.ps1 — lives at ../src/android/lib/apk/ in the
+    │                         #  DayzMC tree: ci/build-apk.sh and the ps1 both use it)
     ├── docs/, lang/, xtask/, research-lock.json, Cargo.lock, .cargo/
     ├── LICENSE (LGPL-3.0-or-later), LICENSES/, THIRD_PARTY_NOTICES.md, README.md
     └── ...
@@ -117,8 +118,9 @@ meridian-android --profile fast`, then package with `aapt2` / `d8` /
 (`ANativeActivity_onCreate`, `meridian_on_create`) and 16 KB page alignment.
 
 For the upstream Windows path follow
-[`source/packaging/android/README.md`](source/packaging/android/README.md)
-(`pwsh -File packaging/android/Build-Apk.ps1`). Release builds need the
+[`src/android/lib/apk/README.md`](../src/android/lib/apk/README.md)
+(`pwsh -File src/android/lib/apk/Build-Apk.ps1` from the repository root).
+Release builds need the
 `MERIDIAN_RELEASE_*` signing env vars and a version bump in
 `crates/meridian-launcher/Cargo.toml` first; `ci/build-apk.sh fast --release
 --version-code N --version-name X` does the same on Linux.
@@ -127,7 +129,7 @@ For the upstream Windows path follow
 
 - `crates/meridian-android` is a `cdylib` that exports `meridian_on_create`
   for Android's `NativeActivity` (declared in
-  [`source/packaging/android/AndroidManifest.xml`](source/packaging/android/AndroidManifest.xml),
+  [`src/android/lib/apk/AndroidManifest.xml`](../src/android/lib/apk/AndroidManifest.xml),
   minSdk 26 / targetSdk 35, landscape, single-task). Its `build.rs` embeds the
   game's WASM std member and the builtin mods into `libmeridian.so`.
 - Touch input goes through Meridian's patched `winit` (`third_party/winit`,

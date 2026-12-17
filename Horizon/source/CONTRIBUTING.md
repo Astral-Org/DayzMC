@@ -5,11 +5,11 @@ Meridian is an unofficial Android port of [Horizon](https://github.com/horizon-r
 ## Where a change belongs
 
 - **The game:** the engine, rendering, worlds, gameplay and mods come from Horizon. Send those changes to Horizon ([its contributing guide](https://github.com/horizon-rust/horizon/blob/main/CONTRIBUTING.md)). They reach Meridian with the next sync.
-- **Android:** open a pull request here for the launcher (`crates/horizon-client/src/mobile_launcher/`, `crates/meridian-launcher/`), the Android entry point (`crates/meridian-android/`), touch controls, and packaging (`packaging/android/`).
+- **Android:** open a pull request here for the launcher (`crates/horizon-client/src/mobile_launcher/`, `crates/meridian-launcher/`), the Android entry point (`crates/meridian-android/`), touch controls, and packaging (`src/android/lib/apk/` in the DayzMC tree).
 
 ## Build and test
 
-The [Android build guide](packaging/android/README.md) lists the prerequisites and builds an APK. Run the launcher's tests before opening a pull request:
+The [Android build guide](../../src/android/lib/apk/README.md) lists the prerequisites and builds an APK. Run the launcher's tests before opening a pull request:
 
 ```sh
 cargo test -p meridian-launcher
