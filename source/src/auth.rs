@@ -256,6 +256,163 @@ pub fn save_session(session: &AuthSession) -> Result<()> {
     Ok(())
 }
 
+/// Loads `session.json` (the active auth session with its expiry).
+pub fn load_session() -> Result<AuthSession> {
+    let path = data_dir()?.join("session.json");
+    let raw = std::fs::read_to_string(path)
+        .with_context(|| "reading session.json")?;
+    serde_json::from_str(&raw).with_context(|| "parsing session.json")
+}
+
+/// Runs the Microsoft device-code flow end to end on a worker thread:
+/// requests a code, waits for the user to authorize, then walks the
+/// Xbox/XSTS/Minecraft chain, saves the session and reports progress over
+/// `tx` with the message protocol used by the login screen and the account
+/// manager: `CODE:<user_code>:<uri>`, `STATUS:<msg>` and
+/// `SIGNED_IN:<username>` on success.
+pub fn spawn_device_flow(
+    generation: u64,
+    tx: std::sync::mpsc::Sender<(u64, String)>,
+) {
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            tracing::info!("Requesting Microsoft OAuth device code");
+            match request_device_code().await {
+                Ok(res) => {
+                    tracing::info!(
+                        "Device code received: user_code={} verification_uri={} expires_in={}s interval={}s",
+                        res.user_code,
+                        res.verification_uri,
+                        res.expires_in,
+                        res.interval
+                    );
+                    tx.send((
+                        generation,
+                        format!("CODE:{}:{}", res.user_code, res.verification_uri),
+                    ))
+                    .ok();
+                    let d_code = res.device_code;
+                    match poll_for_token(&d_code, res.interval, res.expires_in).await {
+                        Ok(ms_token) => {
+                            tx.send((generation, "STATUS:Authenticating with Xbox...".into()))
+                                .ok();
+                            match authenticate_xbl(&ms_token.access_token).await {
+                                Ok((xbl_token, uhs)) => match authenticate_xsts(&xbl_token).await {
+                                    Ok(xsts_token) => {
+                                        match authenticate_minecraft(&uhs, &xsts_token).await {
+                                            Ok(mc_token) => {
+                                                match get_minecraft_profile(&mc_token).await {
+                                                    Ok(profile) => {
+                                                        let session = AuthSession {
+                                                            mc_access_token: mc_token,
+                                                            ms_refresh_token: ms_token
+                                                                .refresh_token
+                                                                .clone()
+                                                                .unwrap_or_default(),
+                                                            username: profile.name.clone(),
+                                                            uuid: profile.id.clone(),
+                                                            expires_at: chrono::Utc::now()
+                                                                .timestamp()
+                                                                + ms_token.expires_in as i64,
+                                                        };
+                                                        if let Err(e) = save_session(&session) {
+                                                            tracing::error!(
+                                                                "Session save failed: {e}"
+                                                            );
+                                                            tx.send((
+                                                                generation,
+                                                                format!(
+                                                                    "STATUS:Auth ok, but save failed: {e}"
+                                                                ),
+                                                            ))
+                                                            .ok();
+                                                            return;
+                                                        }
+                                                        let _ = crate::data::save_microsoft_session(
+                                                            &profile.name,
+                                                            &session.mc_access_token,
+                                                            &session.ms_refresh_token,
+                                                            &profile.id,
+                                                        );
+                                                        let _ =
+                                                            crate::data::set_loginscreen_skipped(
+                                                                true,
+                                                            );
+                                                        tracing::info!(
+                                                            "Signed in as {} ({}), saved to dayz-mc/Users/",
+                                                            profile.name,
+                                                            profile.id
+                                                        );
+                                                        tx.send((
+                                                            generation,
+                                                            format!(
+                                                                "SIGNED_IN:{}",
+                                                                profile.name
+                                                            ),
+                                                        ))
+                                                        .ok();
+                                                    }
+                                                    Err(e) => {
+                                                        tracing::error!(
+                                                            "Profile fetch failed: {e}"
+                                                        );
+                                                        tx.send((
+                                                            generation,
+                                                            format!("STATUS:{e}"),
+                                                        ))
+                                                        .ok();
+                                                    }
+                                                }
+                                            }
+                                            Err(e) => {
+                                                tracing::error!(
+                                                    "Minecraft auth failed: {e}"
+                                                );
+                                                tx.send((generation, format!("STATUS:{e}")))
+                                                    .ok();
+                                            }
+                                        }
+                                    }
+                                    Err(e) => {
+                                        tracing::error!("XSTS auth failed: {e}");
+                                        tx.send((generation, format!("STATUS:{e}"))).ok();
+                                    }
+                                },
+                                Err(e) => {
+                                    tracing::error!("XBL auth failed: {e}");
+                                    tx.send((generation, format!("STATUS:{e}"))).ok();
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            tracing::error!("Microsoft token polling failed: {e}");
+                            tx.send((generation, format!("STATUS:Auth failed: {e}"))).ok();
+                        }
+                    }
+                }
+                Err(e) => {
+                    tracing::error!("Device code request failed: {e}");
+                    tx.send((
+                        generation,
+                        format!("STATUS:Failed to request code: {e}"),
+                    ))
+                    .ok();
+                }
+            }
+        });
+    });
+}
+
+/// Blocking wrapper around [`refresh_token`] for background executors.
+pub fn refresh_session_blocking(refresh_token_value: &str) -> Result<AuthSession> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("building auth runtime")?;
+    rt.block_on(refresh_token(refresh_token_value))
+}
+
 #[allow(dead_code)]
 pub async fn refresh_token(refresh_token: &str) -> Result<AuthSession> {
     let client = reqwest::Client::new();

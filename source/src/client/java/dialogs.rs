@@ -93,12 +93,20 @@ pub(super) struct JavaDialogs {
     pub page_t: M3Motion,
     pub import_open: bool,
 
-    /// Account dialog: shows the signed-in profile and (after a Microsoft
+    /// Account manager dialog: the signed-in profile, every saved account,
+    /// the add-account flow (Microsoft device code) and (after a Microsoft
     /// account exists) the offline-mode switch.
     pub account_open: bool,
     pub offline_name_input: Option<Entity<InputState>>,
     pub account_status: Option<String>,
     pub account_status_error: bool,
+    /// In-flight add-account device flow (shared with the login screen's
+    /// `auth::spawn_device_flow` protocol).
+    pub add_account_gen: u64,
+    pub add_account_code: Option<String>,
+    pub add_account_status: Option<String>,
+    pub add_account_error: bool,
+    pub add_account_busy: bool,
 
     pub search_input: Option<Entity<InputState>>,
     pub search_query: String,
@@ -159,6 +167,11 @@ impl JavaDialogs {
             offline_name_input: None,
             account_status: None,
             account_status_error: false,
+            add_account_gen: 0,
+            add_account_code: None,
+            add_account_status: None,
+            add_account_error: false,
+            add_account_busy: false,
             search_input: None,
             search_query: String::new(),
             name_input: None,
@@ -407,7 +420,7 @@ impl JavaClientView {
         cx.notify();
     }
 
-    // ── Account dialog (offline mode lives here, gated on Microsoft) ───────
+    // ── Account manager (offline mode lives here, gated on Microsoft) ─────
 
     pub(super) fn open_account_dialog(&mut self, cx: &mut Context<Self>) {
         self.dialogs.account_open = true;
@@ -420,7 +433,176 @@ impl JavaClientView {
         self.dialogs.account_open = false;
         self.dialogs.account_status = None;
         self.dialogs.account_status_error = false;
+        // Abandon any in-flight add-account flow.
+        if self.dialogs.add_account_busy {
+            self.dialogs.add_account_gen = self.dialogs.add_account_gen.wrapping_add(1);
+            self.dialogs.add_account_busy = false;
+        }
+        self.dialogs.add_account_code = None;
+        self.dialogs.add_account_status = None;
+        self.dialogs.add_account_error = false;
         cx.notify();
+    }
+
+    /// Start the Microsoft device-code flow to add another account. Results
+    /// land in the dialog through the CODE/STATUS/SIGNED_IN protocol.
+    fn start_add_account(&mut self, cx: &mut Context<Self>) {
+        if self.dialogs.add_account_busy {
+            return;
+        }
+        self.dialogs.add_account_gen = self.dialogs.add_account_gen.wrapping_add(1);
+        let gen = self.dialogs.add_account_gen;
+        self.dialogs.add_account_busy = true;
+        self.dialogs.add_account_code = None;
+        self.dialogs.add_account_status = Some("Requesting code...".into());
+        self.dialogs.add_account_error = false;
+        let (tx, rx) = mpsc::channel::<(u64, String)>();
+        crate::auth::spawn_device_flow(gen, tx);
+        cx.spawn(async move |this, cx| {
+            loop {
+                if this.upgrade().is_none() {
+                    break;
+                }
+                let mut finished = false;
+                loop {
+                    match rx.try_recv() {
+                        Ok((msg_gen, msg)) => {
+                            let _ = this.update(cx, |this, cx| {
+                                if this.dialogs.add_account_gen != msg_gen {
+                                    return;
+                                }
+                                if let Some(code) = msg.strip_prefix("CODE:") {
+                                    if let Some((user_code, _uri)) = code.split_once(':') {
+                                        this.dialogs.add_account_code =
+                                            Some(user_code.to_string());
+                                        this.dialogs.add_account_status = Some(
+                                            "Enter the code at microsoft.com/link".into(),
+                                        );
+                                    }
+                                } else if let Some(status) = msg.strip_prefix("STATUS:") {
+                                    this.dialogs.add_account_status = Some(status.to_string());
+                                    this.dialogs.add_account_error = true;
+                                } else if let Some(name) = msg.strip_prefix("SIGNED_IN:") {
+                                    this.dialogs.add_account_busy = false;
+                                    this.dialogs.add_account_code = None;
+                                    this.dialogs.add_account_status = None;
+                                    this.dialogs.add_account_error = false;
+                                    this.set_notice(
+                                        format!("Signed in as {name}"),
+                                        false,
+                                        cx,
+                                    );
+                                }
+                                cx.notify();
+                            });
+                        }
+                        Err(TryRecvError::Empty) => break,
+                        Err(TryRecvError::Disconnected) => {
+                            finished = true;
+                            break;
+                        }
+                    }
+                }
+                if finished {
+                    let _ = this.update(cx, |this, cx| {
+                        this.dialogs.add_account_busy = false;
+                        cx.notify();
+                    });
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Make a saved account the active profile.
+    fn switch_account(&mut self, name: String, cx: &mut Context<Self>) {
+        match crate::data::switch_active_account(&name) {
+            Ok(()) => {
+                self.set_notice(format!("Switched to {name}"), false, cx);
+            }
+            Err(e) => {
+                tracing::error!("Could not switch account: {e}");
+                self.set_notice(format!("Could not switch account: {e}"), true, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Refresh the active Microsoft profile token ("Update profile"). The
+    /// token is also refreshed when starting Minecraft, so this is a manual
+    /// escape hatch for a "Need refresh" status.
+    pub(super) fn update_profile(&mut self, cx: &mut Context<Self>) {
+        let session = match crate::auth::load_session() {
+            Ok(s) => s,
+            Err(e) => {
+                self.set_notice(format!("No session to refresh: {e}"), true, cx);
+                cx.notify();
+                return;
+            }
+        };
+        if session.ms_refresh_token.is_empty() {
+            self.set_notice("No Microsoft refresh token saved.", true, cx);
+            cx.notify();
+            return;
+        }
+        let refresh_token = session.ms_refresh_token.clone();
+        self.set_notice("Refreshing profile…", false, cx);
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { crate::auth::refresh_session_blocking(&refresh_token) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(new_session) => {
+                        let name = new_session.username.clone();
+                        if let Err(e) = crate::auth::save_session(&new_session) {
+                            tracing::error!("Session save failed: {e}");
+                            this.set_notice(format!("Could not save session: {e}"), true, cx);
+                        } else {
+                            let _ = crate::data::save_microsoft_session(
+                                &new_session.username,
+                                &new_session.mc_access_token,
+                                &new_session.ms_refresh_token,
+                                &new_session.uuid,
+                            );
+                            this.set_notice(
+                                format!("Profile refreshed as {name}"),
+                                false,
+                                cx,
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        tracing::error!("Profile refresh failed: {e}");
+                        this.set_notice(format!("Could not refresh profile: {e}"), true, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Sign out: clears the active session and returns to the login screen.
+    /// Saved accounts stay in the account manager.
+    pub(super) fn logout(&mut self, cx: &mut Context<Self>) {
+        if let Err(e) = crate::data::clear_active_session() {
+            tracing::error!("Could not clear session: {e}");
+            self.set_notice(format!("Could not sign out: {e}"), true, cx);
+            cx.notify();
+            return;
+        }
+        tracing::info!("Signed out");
+        if let Some(parent) = self.parent.upgrade() {
+            parent.update(cx, |root, cx| root.open_login(cx));
+        }
     }
 
     fn ensure_offline_name_input(
@@ -1084,8 +1266,10 @@ impl JavaClientView {
         dialog
     }
 
-    /// Account dialog — the only place offline mode is offered, and only
-    /// after a Microsoft account exists (`data::has_microsoft_account()`).
+    /// Account manager dialog — the only place offline mode is offered, and
+    /// only after a Microsoft account exists (`data::has_microsoft_account()`).
+    /// Lists every saved account, adds new Microsoft accounts through the
+    /// device-code flow, and refreshes / signs out the active profile.
     pub(super) fn render_account_dialog(
         &mut self,
         window: &mut Window,
@@ -1093,6 +1277,7 @@ impl JavaClientView {
     ) -> impl IntoElement {
         let view = cx.entity().downgrade();
         let has_ms = crate::data::has_microsoft_account();
+        let status = crate::data::account_status();
 
         let username = crate::data::active_username().unwrap_or_else(|| "Not signed in".into());
         let kind_label = match crate::data::active_account_kind() {
@@ -1128,12 +1313,15 @@ impl JavaClientView {
                     )
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .gap(rem(2.0))
                             .child(
                                 m3_type(div(), TypeRole::TitleMedium)
                                     .text_color(color(ColorRole::ON_SURFACE))
+                                    .truncate()
                                     .child(username),
                             )
                             .child(
@@ -1141,9 +1329,198 @@ impl JavaClientView {
                                     .text_color(color(ColorRole::ON_SURFACE_VARIANT))
                                     .child(kind_label),
                             ),
+                    )
+                    .child(
+                        // Status chip: Ready / Need refresh / Offline.
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .rounded_full()
+                            .bg(color(ColorRole::SURFACE_CONTAINER_HIGHEST))
+                            .child(
+                                div()
+                                    .size(px(8.0))
+                                    .rounded_full()
+                                    .bg(hex_rgba(status.dot_hex(), 1.0)),
+                            )
+                            .child(
+                                m3_type(div(), TypeRole::LabelMedium)
+                                    .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                                    .child(status.label()),
+                            ),
                     ),
             );
 
+        // ── Saved accounts list ──────────────────────────────────────────
+        let accounts = crate::data::saved_accounts();
+        let active = crate::data::active_username();
+        let mut accounts_list = div().flex().flex_col().gap(px(6.0));
+        if accounts.is_empty() {
+            accounts_list = accounts_list.child(
+                m3_type(div(), TypeRole::BodySmall)
+                    .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                    .child("No saved accounts yet — add one below."),
+            );
+        } else {
+            for (idx, (name, kind)) in accounts.iter().enumerate() {
+                let is_active = active.as_deref() == Some(name.as_str());
+                let is_ms = *kind == "microsoft";
+                let row_view = view.clone();
+                let row_name = name.clone();
+                accounts_list = accounts_list.child(
+                    MaterialCard::new(format!("java-account-row-{idx}"), CardVariant::Filled)
+                        .rounded(px(14.0))
+                        .selected(is_active)
+                        .w_full()
+                        .px(rem(10.0))
+                        .py(px(8.0))
+                        .accessibility_label(name.clone())
+                        .on_click(move |_, _, cx| {
+                            let name = row_name.clone();
+                            let _ = row_view.update(cx, |this, cx| {
+                                this.switch_account(name, cx);
+                            });
+                        })
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(rem(10.0))
+                                .child(
+                                    div()
+                                        .size(px(30.0))
+                                        .rounded_full()
+                                        .bg(color(if is_ms {
+                                            ColorRole::SECONDARY_CONTAINER
+                                        } else {
+                                            ColorRole::TERTIARY_CONTAINER
+                                        }))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            m3_type(div(), TypeRole::LabelLarge)
+                                                .text_color(color(if is_ms {
+                                                    ColorRole::ON_SECONDARY_CONTAINER
+                                                } else {
+                                                    ColorRole::ON_TERTIARY_CONTAINER
+                                                }))
+                                                .child(
+                                                    name.chars()
+                                                        .next()
+                                                        .map(|c| c.to_uppercase().to_string())
+                                                        .unwrap_or_else(|| "?".into()),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    m3_type(div(), TypeRole::BodyMedium)
+                                        .text_color(color(ColorRole::ON_SURFACE))
+                                        .truncate()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(name.clone()),
+                                )
+                                .child(
+                                    m3_type(div(), TypeRole::LabelSmall)
+                                        .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                                        .child(if is_ms { "Microsoft" } else { "Offline" }),
+                                )
+                                .when(is_active, |el| {
+                                    el.child(role_icon("check", 18.0, ColorRole::PRIMARY))
+                                }),
+                        ),
+                );
+            }
+        }
+
+        let accounts_section = div()
+            .flex()
+            .flex_col()
+            .gap(rem(8.0))
+            .child(
+                m3_type(div(), TypeRole::TitleSmall)
+                    .text_color(color(ColorRole::ON_SURFACE))
+                    .child("Accounts"),
+            )
+            .child(accounts_list);
+
+        // ── Add new account (Microsoft device code) ──────────────────────
+        let add_account_section: AnyElement = if self.dialogs.add_account_busy {
+            let code = self
+                .dialogs
+                .add_account_code
+                .clone()
+                .unwrap_or_else(|| "WAIT".into());
+            div()
+                .flex()
+                .flex_col()
+                .gap(rem(8.0))
+                .child(
+                    m3_type(div(), TypeRole::TitleSmall)
+                        .text_color(color(ColorRole::ON_SURFACE))
+                        .child("Add new account"),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .rounded(px(16.0))
+                        .bg(rgba((0x5B5FC7u32 << 8) | 0x28))
+                        .p(rem(12.0))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            m3_type(div(), TypeRole::BodySmall)
+                                .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                                .child("Open microsoft.com/link and enter this code:"),
+                        )
+                        .child(
+                            m3_type(div(), TypeRole::HeadlineSmall)
+                                .text_color(color(ColorRole::ON_SURFACE))
+                                .child(code),
+                        )
+                        .when_some(
+                            self.dialogs.add_account_status.clone(),
+                            |el, status| {
+                                el.child(
+                                    m3_type(div(), TypeRole::LabelMedium)
+                                        .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                                        .child(status),
+                                )
+                            },
+                        ),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap(rem(8.0))
+                .child(
+                    m3_type(div(), TypeRole::TitleSmall)
+                        .text_color(color(ColorRole::ON_SURFACE))
+                        .child("Add new account"),
+                )
+                .child(
+                    material_button("java-account-add", ButtonVariant::Outlined)
+                        .icon(button_icon("person_add"))
+                        .child("Add a Microsoft account")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.start_add_account(cx);
+                        })),
+                )
+                .into_any_element()
+        };
+
+        // ── Offline mode (unlocked by a Microsoft account) ───────────────
         let offline_section: AnyElement = if has_ms {
             let input = self.ensure_offline_name_input(window, cx);
             div()
@@ -1201,8 +1578,8 @@ impl JavaClientView {
                                     m3_type(div(), TypeRole::BodySmall)
                                         .text_color(color(ColorRole::ON_SURFACE_VARIANT))
                                         .child(
-                                            "Sign in with a Microsoft account from the login \
-                                             page first; offline mode unlocks after that.",
+                                            "Sign in with a Microsoft account first; \
+                                             offline mode unlocks after that.",
                                         ),
                                 ),
                         ),
@@ -1215,12 +1592,14 @@ impl JavaClientView {
             .flex_col()
             .gap(rem(14.0))
             .child(profile_row)
+            .child(accounts_section)
+            .child(add_account_section)
             .child(offline_section);
 
         let mut dialog = MaterialDialog::new("java-account-dialog")
             .size(DialogSize::Small)
             .width(480.0)
-            .headline("Account")
+            .headline("Account manager")
             .close_button("Close")
             .animation(DialogAnimation::SlideUp)
             .modal(self.dialogs.account_open)
@@ -1232,6 +1611,14 @@ impl JavaClientView {
                 }
             });
 
+        dialog = dialog.action(
+            material_button("java-account-refresh", ButtonVariant::Tonal)
+                .icon(button_icon("refresh"))
+                .child("Refresh profile")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.update_profile(cx);
+                })),
+        );
         if has_ms {
             dialog = dialog.action(
                 material_button("java-account-offline", ButtonVariant::Filled)
@@ -1689,7 +2076,7 @@ impl JavaClientView {
                 this.toggle_version_picker(window, cx);
             }));
 
-        let mut version_field = div()
+        let version_field = div()
             .flex()
             .flex_col()
             .gap(rem(8.0))

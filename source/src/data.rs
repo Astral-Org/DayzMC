@@ -291,6 +291,139 @@ pub fn has_microsoft_account() -> bool {
         .unwrap_or(false)
 }
 
+// ─── Account status (top-bar Account chip) ─────────────────────────────────
+
+/// The status shown next to the active account in the top bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountStatus {
+    /// Signed in with Microsoft, token valid.
+    Ready,
+    /// Microsoft token expired or expiring soon — refresh it.
+    NeedRefresh,
+    /// Using an offline profile while a Microsoft account exists.
+    Offline,
+    /// No session at all.
+    NotSignedIn,
+}
+
+impl AccountStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ready => "Ready",
+            Self::NeedRefresh => "Need refresh",
+            Self::Offline => "Offline",
+            Self::NotSignedIn => "Not signed in",
+        }
+    }
+
+    /// A status dot color (0xRRGGBB).
+    pub fn dot_hex(self) -> u32 {
+        match self {
+            Self::Ready => 0x4ADE80,
+            Self::NeedRefresh => 0xF5C542,
+            Self::Offline => 0x9CA3AF,
+            Self::NotSignedIn => 0x9CA3AF,
+        }
+    }
+}
+
+/// Status of the active account for the top-bar chip.
+pub fn account_status() -> AccountStatus {
+    match active_account_kind() {
+        Some("microsoft") => {
+            // `session.json` (written by the auth chain) carries expires_at.
+            match crate::auth::load_session() {
+                Ok(session)
+                    if session.expires_at > 0
+                        && chrono::Utc::now().timestamp() + 600
+                            > session.expires_at =>
+                {
+                    AccountStatus::NeedRefresh
+                }
+                _ => AccountStatus::Ready,
+            }
+        }
+        Some("offline") => {
+            if has_microsoft_account() {
+                AccountStatus::Offline
+            } else {
+                AccountStatus::NotSignedIn
+            }
+        }
+        _ => AccountStatus::NotSignedIn,
+    }
+}
+
+/// List every saved account: `(username, kind)` with kind `"microsoft"` /
+/// `"offline"`. Microsoft accounts first.
+pub fn saved_accounts() -> Vec<(String, &'static str)> {
+    let file = LoginSessionFile::load_or_init().unwrap_or_default();
+    let mut out = Vec::new();
+    for name in file.login_session.user_microsoft.keys() {
+        out.push((name.clone(), "microsoft"));
+    }
+    for name in file.login_session.user_offline.keys() {
+        out.push((name.clone(), "offline"));
+    }
+    out
+}
+
+/// Make `name` the active profile: writes `session.json` and
+/// `stored_session.json` from its saved `Users/login_session.json` entry.
+pub fn switch_active_account(name: &str) -> Result<()> {
+    let file = LoginSessionFile::load_or_init()?;
+    if let Some(entry) = file.login_session.user_microsoft.get(name) {
+        let _ = crate::auth::save_session(&crate::auth::AuthSession {
+            mc_access_token: entry.token.clone(),
+            ms_refresh_token: entry.session.clone(),
+            username: name.to_string(),
+            uuid: entry.uuid.clone(),
+            expires_at: 0,
+        });
+        StoredSessionFile {
+            sessionid: SessionIdData {
+                loggedin: StoredLogin {
+                    username: name.to_string(),
+                    session: entry.token.clone(),
+                    uuid: entry.uuid.clone(),
+                    cookie: entry.session.clone(),
+                },
+            },
+        }
+        .save()?;
+        Ok(())
+    } else if let Some(entry) = file.login_session.user_offline.get(name) {
+        let _ = crate::auth::save_session(&crate::auth::AuthSession {
+            mc_access_token: String::new(),
+            ms_refresh_token: String::new(),
+            username: name.to_string(),
+            uuid: entry.uuid.clone(),
+            expires_at: 0,
+        });
+        StoredSessionFile {
+            sessionid: SessionIdData {
+                loggedin: StoredLogin {
+                    username: name.to_string(),
+                    session: String::new(),
+                    uuid: entry.uuid.clone(),
+                    cookie: String::new(),
+                },
+            },
+        }
+        .save()?;
+        Ok(())
+    } else {
+        anyhow::bail!("no saved account named {name}")
+    }
+}
+
+/// Sign out: clear the active session files (saved accounts are kept).
+pub fn clear_active_session() -> Result<()> {
+    let _ = std::fs::remove_file(crate::auth::data_dir()?.join("session.json"));
+    StoredSessionFile::default().save()?;
+    Ok(())
+}
+
 /// What kind of account the active session is: `"microsoft"`, `"offline"`,
 /// or `None` when nobody (or an unknown profile) is signed in.
 pub fn active_account_kind() -> Option<&'static str> {

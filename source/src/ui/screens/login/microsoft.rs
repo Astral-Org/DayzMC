@@ -6,12 +6,10 @@ use gpui_kit::component::{
     WindowExt,
 };
 use gpui_kit_material::prelude::*;
-use std::sync::mpsc;
-use std::thread;
+use std::sync::mpsc::{self, TryRecvError};
 
-use super::{LoginScreen, LoginView, login_shape_deco};
+use super::{LoginScreen, LoginView};
 use crate::auth;
-use crate::data;
 use crate::ui::components::m3_pill::rgba_hex;
 
 pub struct MicrosoftLogin {
@@ -73,146 +71,62 @@ impl MicrosoftLogin {
         cx.notify();
 
         let (tx, rx) = mpsc::channel::<(u64, String)>();
-        self.rx = Some(rx);
+        // The full device-code -> Xbox -> XSTS -> Minecraft chain lives in
+        // `auth::spawn_device_flow`, shared with the account manager.
+        auth::spawn_device_flow(my_gen, tx);
 
-        thread::spawn(move || {
-            let rt = tokio::runtime::Runtime::new().unwrap();
-            rt.block_on(async {
-                tracing::info!("Requesting Microsoft OAuth device code");
-                match auth::request_device_code().await {
-                    Ok(res) => {
-                        tracing::info!(
-                            "Device code received: user_code={} verification_uri={} expires_in={}s interval={}s",
-                            res.user_code,
-                            res.verification_uri,
-                            res.expires_in,
-                            res.interval
-                        );
-                        tx.send((
-                            my_gen,
-                            format!("CODE:{}:{}", res.user_code, res.verification_uri),
-                        ))
-                        .ok();
-                        let d_code = res.device_code;
-                        let interval = res.interval;
-                        let expires_in = res.expires_in;
-
-                        tracing::info!("Waiting for user to authorize code {}...", res.user_code);
-                        match auth::poll_for_token(&d_code, interval, expires_in).await {
-                            Ok(ms_token) => {
-                                tracing::info!(
-                                    "Microsoft token received: access_token_len={} refresh_token_present={} expires_in={}s",
-                                    ms_token.access_token.len(),
-                                    ms_token.refresh_token.is_some(),
-                                    ms_token.expires_in
-                                );
-                                tx.send((my_gen, "STATUS:Authenticating with Xbox...".into()))
-                                    .ok();
-                                tracing::info!("Authenticating with Xbox Live");
-                                if let Ok((xbl_token, uhs)) =
-                                    auth::authenticate_xbl(&ms_token.access_token).await
-                                {
-                                    tracing::info!(
-                                        "Xbox Live token received: token_len={} uhs={}",
-                                        xbl_token.len(),
-                                        uhs
-                                    );
-                                    tracing::info!("Requesting XSTS token");
-                                    if let Ok(xsts_token) =
-                                        auth::authenticate_xsts(&xbl_token).await
-                                    {
-                                        tracing::info!(
-                                            "XSTS token received: token_len={}",
-                                            xsts_token.len()
-                                        );
-                                        tracing::info!("Authenticating with Minecraft services");
-                                        if let Ok(mc_token) =
-                                            auth::authenticate_minecraft(&uhs, &xsts_token).await
-                                        {
-                                            tracing::info!(
-                                                "Minecraft access token received: token_len={}",
-                                                mc_token.len()
-                                            );
-                                            tracing::info!("Fetching Minecraft profile");
-                                            if let Ok(profile) =
-                                                auth::get_minecraft_profile(&mc_token).await
-                                            {
-                                                tracing::info!("Profile received: {}", profile.name);
-                                                tracing::debug!(
-                                                    "Profile detail: username={} uuid={}",
-                                                    profile.name,
-                                                    profile.id
-                                                );
-                                                let session = auth::AuthSession {
-                                                    mc_access_token: mc_token,
-                                                    ms_refresh_token: ms_token
-                                                        .refresh_token
-                                                        .clone()
-                                                        .unwrap_or_default(),
-                                                    username: profile.name.clone(),
-                                                    uuid: profile.id.clone(),
-                                                    expires_at: chrono::Utc::now().timestamp()
-                                                        + ms_token.expires_in as i64,
-                                                };
-                                                if let Err(e) = auth::save_session(&session) {
-                                                    tracing::error!("Session save failed: {e}");
-                                                    tx.send((
-                                                        my_gen,
-                                                        format!(
-                                                            "STATUS:Auth ok, but save failed: {e}"
-                                                        ),
-                                                    ))
-                                                    .ok();
-                                                } else {
-                                                    let _ = data::save_microsoft_session(
-                                                        &profile.name,
-                                                        &session.mc_access_token,
-                                                        &session.ms_refresh_token,
-                                                        &profile.id,
-                                                    );
-                                                    let _ = data::set_loginscreen_skipped(true);
-                                                    tracing::info!(
-                                                        "Signed in as {} ({}), saved to dayz-mc/Users/",
-                                                        profile.name,
-                                                        profile.id
-                                                    );
-                                                    tx.send((
-                                                        my_gen,
-                                                        format!(
-                                                            "STATUS:Signed in as {}",
-                                                            profile.name
-                                                        ),
-                                                    ))
-                                                    .ok();
-                                                }
-                                                return;
-                                            }
-                                        }
-                                    }
+        // Poll the flow's messages (code / status / signed-in) on a light
+        // timer so the UI always reflects the current step.
+        cx.spawn(async move |this, cx| {
+            loop {
+                if this.upgrade().is_none() {
+                    break;
+                }
+                let mut finished = false;
+                loop {
+                    match rx.try_recv() {
+                        Ok((gen, msg)) => {
+                            let _ = this.update(cx, |this, cx| {
+                                if this.generation != gen {
+                                    return;
                                 }
-                                tracing::error!(
-                                    "Authentication chain failed during Xbox/XSTS/Minecraft stage"
-                                );
-                                tx.send((
-                                    my_gen,
-                                    "STATUS:Failed to authenticate with Xbox/Minecraft.".into(),
-                                ))
-                                .ok();
-                            }
-                            Err(e) => {
-                                tracing::error!("Microsoft token polling failed: {e}");
-                                tx.send((my_gen, format!("STATUS:Auth failed: {e}"))).ok();
-                            }
+                                if let Some(code) = msg.strip_prefix("CODE:") {
+                                    if let Some((user_code, uri)) = code.split_once(':') {
+                                        this.user_code = Some(user_code.to_string());
+                                        this.verification_uri = Some(uri.to_string());
+                                        this.status_msg = "Waiting for you to sign in...".into();
+                                    }
+                                } else if let Some(status) = msg.strip_prefix("STATUS:") {
+                                    this.status_msg = status.to_string();
+                                } else if let Some(_name) = msg.strip_prefix("SIGNED_IN:") {
+                                    this.is_polling = false;
+                                    this.rx = None;
+                                    if let Some(parent) = this.parent.upgrade() {
+                                        parent.update(cx, |login, cx| {
+                                            login.complete_sign_in(cx);
+                                        });
+                                    }
+                                    finished = true;
+                                }
+                                cx.notify();
+                            });
+                        }
+                        Err(TryRecvError::Empty) => break,
+                        Err(TryRecvError::Disconnected) => {
+                            finished = true;
+                            break;
                         }
                     }
-                    Err(e) => {
-                        tracing::error!("Device code request failed: {e}");
-                        tx.send((my_gen, format!("STATUS:Failed to request code: {e}")))
-                            .ok();
-                    }
                 }
-            });
-        });
+                if finished {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(500))
+                    .await;
+            }
+        })
+        .detach();
     }
 }
 

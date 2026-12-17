@@ -87,6 +87,28 @@ impl RootView {
         cx.notify();
     }
 
+    /// Return to the login screen (used by Logout).
+    pub fn open_login(&mut self, cx: &mut Context<Self>) {
+        if self.transitioning || self.screen == RootScreen::Login {
+            return;
+        }
+        self.prev_screen = self.screen;
+        self.screen = RootScreen::Login;
+        self.transitioning = true;
+        self.transition_timer = 0.85;
+        self.transition_gen = self.transition_gen.wrapping_add(1);
+        let leaked: &'static str =
+            Box::leak(format!("root-morph-{}", self.transition_gen).into_boxed_str());
+        self.morph_id = Some(leaked);
+        self.morph_initialized = false;
+        // Recreate the login view (it was dropped when leaving Login).
+        if self.login.is_none() {
+            let parent = cx.entity().downgrade();
+            self.login = Some(cx.new(|cx| LoginView::new(parent, cx)));
+        }
+        cx.notify();
+    }
+
     pub fn open_java_client(&mut self, cx: &mut Context<Self>) {
         if self.transitioning || self.screen == RootScreen::JavaClient {
             return;

@@ -1149,21 +1149,80 @@ impl JavaClientView {
                     .items_center()
                     .gap(rem(4.0))
                     .child({
-                        // Account entry: shows the active profile and hosts the
-                        // offline-mode switch (gated on a Microsoft account).
-                        let label = match crate::data::active_username() {
-                            Some(name) => format!("Account: {name}"),
-                            None => "Account".to_string(),
-                        };
-                        IconButton::new(
+                        // Account entry (primary): username + status chip, and
+                        // a dropdown with Add new account / Update profile /
+                        // Logout. Add new account opens the account manager.
+                        let username = crate::data::active_username()
+                            .unwrap_or_else(|| "Not signed in".into());
+                        let status = crate::data::account_status();
+                        let account_menu = MaterialMenu::new("java-account-menu")
+                            .item({
+                                let view_item = cx.entity().downgrade();
+                                MaterialMenuItem::new("Add new account")
+                                    .leading(button_icon("person_add"))
+                                    .on_click(move |_, _, cx| {
+                                        let _ = view_item.update(cx, |this, cx| {
+                                            this.open_account_dialog(cx);
+                                        });
+                                    })
+                            })
+                            .item({
+                                let view_item = cx.entity().downgrade();
+                                MaterialMenuItem::new("Update profile")
+                                    .leading(button_icon("refresh"))
+                                    .supporting_text(
+                                        "Refreshes your Microsoft token",
+                                    )
+                                    .on_click(move |_, _, cx| {
+                                        let _ = view_item.update(cx, |this, cx| {
+                                            this.update_profile(cx);
+                                        });
+                                    })
+                            })
+                            .item({
+                                let view_item = cx.entity().downgrade();
+                                MaterialMenuItem::new("Logout")
+                                    .leading(button_icon("logout"))
+                                    .on_click(move |_, _, cx| {
+                                        let _ = view_item.update(cx, |this, cx| {
+                                            this.logout(cx);
+                                        });
+                                    })
+                            });
+                        let account_trigger = material_button(
                             "java-account",
-                            button_icon("account_circle"),
-                            label,
+                            ButtonVariant::Tonal,
                         )
                         .button_size(ButtonSize::Small)
-                        .on_click(cx.listener(|this, _, _, cx| this.open_account_dialog(cx)))
+                        .icon(button_icon("account_circle"))
+                        .icon_position(ButtonIconPosition::Trailing)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    m3_type(div(), TypeRole::LabelLarge)
+                                        .text_color(color(ColorRole::ON_SURFACE))
+                                        .child(username),
+                                )
+                                .child(
+                                    div()
+                                        .size(px(7.0))
+                                        .rounded_full()
+                                        .bg(hex_rgba(status.dot_hex(), 1.0)),
+                                )
+                                .child(
+                                    m3_type(div(), TypeRole::LabelSmall)
+                                        .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                                        .child(status.label()),
+                                ),
+                        );
+                        MenuPopup::new("java-account-popup", account_trigger, account_menu)
                     })
                     .child(
+                        // Move to Rust sits next to Account.
                         material_button("java-move-rust", ButtonVariant::Tonal)
                             .button_size(ButtonSize::Small)
                             .icon(button_icon("swap_horiz"))

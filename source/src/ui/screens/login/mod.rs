@@ -169,6 +169,14 @@ impl LoginView {
         self.navigate_to(LoginScreen::Welcome, cx);
     }
 
+    /// A Microsoft sign-in completed (device flow finished): move into the
+    /// launcher with the mode-select morph.
+    pub fn complete_sign_in(&mut self, cx: &mut Context<Self>) {
+        if let Some(parent) = self.parent.upgrade() {
+            parent.update(cx, |root, cx| root.open_mode_select(cx));
+        }
+    }
+
     fn ensure_microsoft(&mut self, cx: &mut Context<Self>) -> Entity<MicrosoftLogin> {
         if self.microsoft.is_none() {
             let parent = cx.entity().downgrade();
