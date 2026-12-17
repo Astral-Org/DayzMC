@@ -13,9 +13,9 @@ fn rgba_hex(hex: u32, alpha: f32) -> Rgba {
     rgba((hex << 8) | a)
 }
 
-use crate::client::java::JavaClientView;
-use crate::ui::screens::login::LoginView;
-use crate::ui::screens::mode_select::ModeSelectView;
+use crate::lib::javaclient::JavaClientView;
+use crate::lib::loginscreen::LoginView;
+use crate::lib::modeselect::ModeSelectView;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum RootScreen {
@@ -216,7 +216,7 @@ impl Render for RootView {
                             div()
                                 .mt(px(drop_y))
                                 .opacity(icon_alpha)
-                                .child(crate::assets::launcher_icon(
+                                .child(crate::lib::assets::launcher_icon(
                                     112.0 * icon_scale,
                                     1280.0,
                                     1.0,

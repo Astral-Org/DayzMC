@@ -1,4 +1,7 @@
 #![recursion_limit = "1024"]
+// src/lib/ is the shared-component tree; the `special_module_name` lint
+// dislikes a module named `lib` (clashes with a library target's lib.rs).
+#![allow(special_module_name)]
 //! DazyMC launcher entry point.
 //!
 //! Log format: `[HH:MM:SS] [LEVEL] [module] : message`
@@ -21,12 +24,8 @@ use anyhow::Result;
 use tracing_subscriber::prelude::*;
 
 mod app;
-mod assets;
-mod auth;
-mod client;
-mod data;
-mod deps;
 mod launcher;
+mod lib;
 mod ui;
 
 /// Structured log formatter: `[HH:MM:SS] [LEVEL] [process] : message`
@@ -117,9 +116,9 @@ fn main() -> Result<()> {
     tracing::debug!("Log filter active: {}", filter);
 
     // Ensure the dayz-mc data folder tree exists before UI starts.
-    match data::ensure_initialized() {
+    match launcher::data::ensure_initialized() {
         Ok(()) => {
-            if let Ok(dir) = data::data_dir() {
+            if let Ok(dir) = launcher::data::data_dir() {
                 tracing::info!("Data folder ready: {}", dir.display());
             }
         }

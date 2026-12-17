@@ -9,8 +9,8 @@ use gpui_kit_material::prelude::*;
 use std::sync::mpsc::{self, TryRecvError};
 
 use super::{LoginScreen, LoginView};
-use crate::auth;
-use crate::ui::components::m3_pill::rgba_hex;
+use crate::launcher::auth;
+use crate::lib::m3pill::rgba_hex;
 
 pub struct MicrosoftLogin {
     parent: WeakEntity<LoginView>,

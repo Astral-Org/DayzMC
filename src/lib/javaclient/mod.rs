@@ -705,7 +705,7 @@ impl JavaClientView {
         cx.spawn(async move |this, cx| {
             let found = cx
                 .background_executor()
-                .spawn(async move { crate::deps::find_java_runtime() })
+                .spawn(async move { crate::launcher::deps::find_java_runtime() })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.java_runtime = match found {
@@ -1143,7 +1143,7 @@ impl JavaClientView {
             .flex_row()
             .items_center()
             .gap(rem(10.0))
-            .child(crate::assets::launcher_icon(28.0, 1280.0, 1.0))
+            .child(crate::lib::assets::launcher_icon(28.0, 1280.0, 1.0))
             .child(
                 m3_type(div(), TypeRole::TitleLarge)
                     .text_color(color(ColorRole::ON_SURFACE))
@@ -1175,9 +1175,9 @@ impl JavaClientView {
                         // Account entry (primary): username + status chip, and
                         // a dropdown with Add new account / Update profile /
                         // Logout. Add new account opens the account manager.
-                        let username = crate::data::active_username()
+                        let username = crate::launcher::data::active_username()
                             .unwrap_or_else(|| "Not signed in".into());
-                        let status = crate::data::account_status();
+                        let status = crate::launcher::data::account_status();
                         let account_menu = MaterialMenu::new("java-account-menu")
                             .item({
                                 let view_item = cx.entity().downgrade();
@@ -1272,45 +1272,14 @@ impl JavaClientView {
     }
 
     fn render_rail(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let view = cx.entity().downgrade();
-        let destinations = [
-            ("home", "Home", "home"),
-            ("discover", "Discover", "explore"),
-            ("skins", "Skins", "checkroom"),
-            ("gallery", "Gallery", "photo_library"),
-            ("servers", "Servers", "dns"),
-        ];
-        let items = destinations
-            .into_iter()
-            .map(|(value, label, icon_name)| {
-                NavItem::new(value, label, NavIcon::symbol(symbol(icon_name)))
-            })
-            .collect::<Vec<_>>();
-
-        let fab = Fab::new("java-rail-fab", button_icon("add"), "Create instance")
-            .size(FabSize::Regular)
-            .color(FabColor::PrimaryContainer)
-            .on_click(cx.listener(|this, _, _, cx| this.open_create_dialog(cx)));
-
-        NavigationRail::new("java-nav-rail", "Main navigation")
-            .items(items)
-            .selected(self.nav_value())
-            .expanded(false)
-            .container(ColorRole::SURFACE_CONTAINER_LOW)
-            .fab(fab)
-            .on_change(move |value, _window, cx| {
-                let value = value.clone();
-                let _ = view.update(cx, |this, cx| {
-                    let nav = match value.as_ref() {
-                        "home" => 0,
-                        "discover" => 1,
-                        "skins" => 2,
-                        "gallery" => 3,
-                        _ => 4,
-                    };
-                    this.set_selected_nav(nav, cx);
-                });
-            })
+        // The rail itself is a shared component (lib/javasidemenu); the
+        // client only supplies its state and the two actions.
+        crate::lib::javasidemenu::java_side_menu(
+            cx.entity().downgrade(),
+            self.nav_value(),
+            |this, nav, cx| this.set_selected_nav(nav, cx),
+            |this, cx| this.open_create_dialog(cx),
+        )
     }
 
     fn install_catalog_project(&mut self, item: &CatalogItem, cx: &mut Context<Self>) {

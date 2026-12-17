@@ -86,7 +86,7 @@ pub fn find_client() -> Option<PathBuf> {
 /// downloaded game data) live inside the DayzMC data layout instead of the
 /// repository or wherever the launcher happened to start from.
 pub fn launch(client: &Path) -> std::io::Result<()> {
-    let work_dir = crate::data::data_dir()
+    let work_dir = crate::launcher::data::data_dir()
         .map(|dir| dir.join("horizon"))
         .unwrap_or_else(|_| PathBuf::from("."));
     std::fs::create_dir_all(&work_dir)?;

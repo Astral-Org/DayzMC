@@ -1,6 +1,6 @@
 //! Embedded launcher assets with resolution folders: 96, 128, 256, 512.
 //!
-//! PNG files (`rust.png`, `java.png`) placed under `src/assets/<size>/`
+//! PNG files (`rust.png`, `java.png`) placed under `src/lib/assets/<size>/`
 //! are compiled into the binary via `rust-embed` and registered with
 //! GPUI's `AssetSource` so `img("assets/<size>/<engine>.png")` resolves.
 
@@ -11,7 +11,7 @@ use rust_embed::RustEmbed;
 use std::borrow::Cow;
 
 #[derive(RustEmbed)]
-#[folder = "src/assets/"]
+#[folder = "src/lib/assets/"]
 pub struct EmbeddedAssets;
 
 impl AssetSource for EmbeddedAssets {

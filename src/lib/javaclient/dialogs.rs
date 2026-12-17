@@ -457,7 +457,7 @@ impl JavaClientView {
         self.dialogs.add_account_status = Some("Requesting code...".into());
         self.dialogs.add_account_error = false;
         let (tx, rx) = mpsc::channel::<(u64, String)>();
-        crate::auth::spawn_device_flow(gen, tx);
+        crate::launcher::auth::spawn_device_flow(gen, tx);
         cx.spawn(async move |this, cx| {
             loop {
                 if this.upgrade().is_none() {
@@ -521,7 +521,7 @@ impl JavaClientView {
 
     /// Make a saved account the active profile.
     fn switch_account(&mut self, name: String, cx: &mut Context<Self>) {
-        match crate::data::switch_active_account(&name) {
+        match crate::launcher::data::switch_active_account(&name) {
             Ok(()) => {
                 self.set_notice(format!("Switched to {name}"), false, cx);
             }
@@ -537,7 +537,7 @@ impl JavaClientView {
     /// token is also refreshed when starting Minecraft, so this is a manual
     /// escape hatch for a "Need refresh" status.
     pub(super) fn update_profile(&mut self, cx: &mut Context<Self>) {
-        let session = match crate::auth::load_session() {
+        let session = match crate::launcher::auth::load_session() {
             Ok(s) => s,
             Err(e) => {
                 self.set_notice(format!("No session to refresh: {e}"), true, cx);
@@ -555,17 +555,17 @@ impl JavaClientView {
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { crate::auth::refresh_session_blocking(&refresh_token) })
+                .spawn(async move { crate::launcher::auth::refresh_session_blocking(&refresh_token) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(new_session) => {
                         let name = new_session.username.clone();
-                        if let Err(e) = crate::auth::save_session(&new_session) {
+                        if let Err(e) = crate::launcher::auth::save_session(&new_session) {
                             tracing::error!("Session save failed: {e}");
                             this.set_notice(format!("Could not save session: {e}"), true, cx);
                         } else {
-                            let _ = crate::data::save_microsoft_session(
+                            let _ = crate::launcher::data::save_microsoft_session(
                                 &new_session.username,
                                 &new_session.mc_access_token,
                                 &new_session.ms_refresh_token,
@@ -593,7 +593,7 @@ impl JavaClientView {
     /// Sign out: clears the active session and returns to the login screen.
     /// Saved accounts stay in the account manager.
     pub(super) fn logout(&mut self, cx: &mut Context<Self>) {
-        if let Err(e) = crate::data::clear_active_session() {
+        if let Err(e) = crate::launcher::data::clear_active_session() {
             tracing::error!("Could not clear session: {e}");
             self.set_notice(format!("Could not sign out: {e}"), true, cx);
             cx.notify();
@@ -634,14 +634,14 @@ impl JavaClientView {
             return;
         }
 
-        let session = crate::auth::AuthSession {
+        let session = crate::launcher::auth::AuthSession {
             mc_access_token: String::new(),
             ms_refresh_token: String::new(),
             username: name.clone(),
             uuid: uuid::Uuid::new_v4().to_string(),
             expires_at: 0,
         };
-        if let Err(e) = crate::auth::save_session(&session) {
+        if let Err(e) = crate::launcher::auth::save_session(&session) {
             self.dialogs.account_status = Some(format!("Could not save session: {e}"));
             self.dialogs.account_status_error = true;
             cx.notify();
@@ -649,7 +649,7 @@ impl JavaClientView {
         }
         // Also register the profile in Users/login_session.json, matching
         // the Android port (the old desktop offline page skipped this).
-        if let Err(e) = crate::data::save_offline_session(&name, &session.uuid) {
+        if let Err(e) = crate::launcher::data::save_offline_session(&name, &session.uuid) {
             self.dialogs.account_status = Some(format!("Could not save offline account: {e}"));
             self.dialogs.account_status_error = true;
             cx.notify();
@@ -1276,11 +1276,11 @@ impl JavaClientView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let view = cx.entity().downgrade();
-        let has_ms = crate::data::has_microsoft_account();
-        let status = crate::data::account_status();
+        let has_ms = crate::launcher::data::has_microsoft_account();
+        let status = crate::launcher::data::account_status();
 
-        let username = crate::data::active_username().unwrap_or_else(|| "Not signed in".into());
-        let kind_label = match crate::data::active_account_kind() {
+        let username = crate::launcher::data::active_username().unwrap_or_else(|| "Not signed in".into());
+        let kind_label = match crate::launcher::data::active_account_kind() {
             Some("microsoft") => "Microsoft account",
             Some("offline") => "Offline profile",
             _ => "No active session",
@@ -1356,8 +1356,8 @@ impl JavaClientView {
             );
 
         // ── Saved accounts list ──────────────────────────────────────────
-        let accounts = crate::data::saved_accounts();
-        let active = crate::data::active_username();
+        let accounts = crate::launcher::data::saved_accounts();
+        let active = crate::launcher::data::active_username();
         let mut accounts_list = div().flex().flex_col().gap(px(6.0));
         if accounts.is_empty() {
             accounts_list = accounts_list.child(

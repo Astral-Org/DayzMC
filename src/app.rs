@@ -10,14 +10,14 @@ use crate::ui::root::RootView;
 pub fn run() -> Result<()> {
     tracing::info!("opening login screen");
 
-    if let Err(e) = crate::deps::check_dependencies() {
+    if let Err(e) = crate::launcher::deps::check_dependencies() {
         tracing::error!("\n\n{}\n\n", e);
         eprintln!("\n\n{}\n\n", e);
         std::process::exit(1);
     }
 
     gpui_kit::application()
-        .with_assets(crate::assets::LauncherAssets::new())
+        .with_assets(crate::lib::assets::LauncherAssets::new())
         .run(|cx| {
             gpui_kit::init(cx);
             gpui_kit_material::init(cx);
@@ -31,7 +31,7 @@ pub fn run() -> Result<()> {
             // input (`!Input`), so the Discover search field is unaffected.
             cx.bind_keys([KeyBinding::new(
                 "n",
-                crate::client::java::CreateInstanceQuick,
+                crate::lib::javaclient::CreateInstanceQuick,
                 Some("JavaClient && !Input"),
             )]);
 

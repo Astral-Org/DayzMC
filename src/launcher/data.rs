@@ -324,7 +324,7 @@ pub fn account_status() -> AccountStatus {
     match active_account_kind() {
         Some("microsoft") => {
             // `session.json` (written by the auth chain) carries expires_at.
-            match crate::auth::load_session() {
+            match crate::launcher::auth::load_session() {
                 Ok(session)
                     if session.expires_at > 0
                         && chrono::Utc::now().timestamp() + 600
@@ -365,7 +365,7 @@ pub fn saved_accounts() -> Vec<(String, &'static str)> {
 pub fn switch_active_account(name: &str) -> Result<()> {
     let file = LoginSessionFile::load_or_init()?;
     if let Some(entry) = file.login_session.user_microsoft.get(name) {
-        let _ = crate::auth::save_session(&crate::auth::AuthSession {
+        let _ = crate::launcher::auth::save_session(&crate::launcher::auth::AuthSession {
             mc_access_token: entry.token.clone(),
             ms_refresh_token: entry.session.clone(),
             username: name.to_string(),
@@ -385,7 +385,7 @@ pub fn switch_active_account(name: &str) -> Result<()> {
         .save()?;
         Ok(())
     } else if let Some(entry) = file.login_session.user_offline.get(name) {
-        let _ = crate::auth::save_session(&crate::auth::AuthSession {
+        let _ = crate::launcher::auth::save_session(&crate::launcher::auth::AuthSession {
             mc_access_token: String::new(),
             ms_refresh_token: String::new(),
             username: name.to_string(),
@@ -411,7 +411,7 @@ pub fn switch_active_account(name: &str) -> Result<()> {
 
 /// Sign out: clear the active session files (saved accounts are kept).
 pub fn clear_active_session() -> Result<()> {
-    let _ = std::fs::remove_file(crate::auth::data_dir()?.join("session.json"));
+    let _ = std::fs::remove_file(crate::launcher::auth::data_dir()?.join("session.json"));
     StoredSessionFile::default().save()?;
     Ok(())
 }

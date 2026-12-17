@@ -9,9 +9,9 @@ use gpui_kit::*;
 use gpui_kit_material::shapes::{ShapeFrame, ShapeKind};
 use std::time::Duration;
 
-use crate::assets::{engine_icon, Engine};
-use crate::data;
-use crate::ui::components::m3_pill::{
+use crate::lib::assets::{engine_icon, Engine};
+use crate::launcher::data;
+use crate::lib::m3pill::{
     m3_pill, rgba_hex as m3_rgba_hex, M3PillState, M3PillVariant,
 };
 use crate::ui::root::RootView;

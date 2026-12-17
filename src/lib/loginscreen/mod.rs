@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 pub mod microsoft;
 
 use self::microsoft::MicrosoftLogin;
-use crate::ui::components::m3_pill::{m3_pill, rgba_hex, M3PillState, M3PillVariant};
+use crate::lib::m3pill::{m3_pill, rgba_hex, M3PillState, M3PillVariant};
 use crate::ui::root::RootView;
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -1,5 +1,7 @@
-//! UI layer. Consumes `horizon_m3`.
+//! UI layer — the window shell only.
+//!
+//! Screens and shared components live in `crate::lib` (each in its own
+//! folder); this module owns the root view: the splash, the screen
+//! transitions, and the Login → ModeSelect → JavaClient morphing flow.
 
-pub mod components;
 pub mod root;
-pub mod screens;
