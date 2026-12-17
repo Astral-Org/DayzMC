@@ -77,50 +77,50 @@ So even idle Discover frames carry 3 hidden dialog trees. Conversely, when a dia
 
 ### Phase 0 — Baseline & guardrails
 - [ ] **0.1** Record "before" feel: cold-cache Discover open, typing in Discover search, opening create dialog, opening version picker, import scan. Optionally add a temporary `tracing::info!` span around `JavaClientView::render` to log frame duration (remove before final commit).
-- [ ] **0.2** Branch: work on `main` directly (repo convention = nightly commits) or `perf/java-ui` branch — maintainer's choice; small, separately-committed tasks either way.
+- [x] **0.2** Branch: work on `main` directly (repo convention = nightly commits) or `perf/java-ui` branch — maintainer's choice; small, separately-committed tasks either way.
 
 ### Phase 1 — Stop the per-keystroke animation storm (biggest win, lowest risk)
-- [ ] **1.1** In `ensure_discover_search` observer (mod.rs:659–682): remove `note_content_changed(...)` — a query change must **not** restart the entrance stagger. Keep `discover_items_dirty = true` + `cx.notify()`.
-- [ ] **1.2** Debounce search filtering: on keystroke, set dirty + schedule `cx.spawn` timer (~180 ms); in `ensure_discover_items`, skip if the query hasn't actually changed (compare against a `discover_filtered_query` field).
-- [ ] **1.3** Keep `note_content_changed` **only** for discrete view changes: nav switch, tab, source, sort, view-size (and gate it: don't stagger-restart if the previous stagger is still running).
-- [ ] **1.4** Same treatment in dialog search observer (`ensure_search_input`, dialogs.rs:406–429): no content-anim restart on keystroke; debounce the `search_all` call.
+- [x] **1.1** In `ensure_discover_search` observer (mod.rs:659–682): remove `note_content_changed(...)` — a query change must **not** restart the entrance stagger. Keep `discover_items_dirty = true` + `cx.notify()`.
+- [x] **1.2** Debounce search filtering: on keystroke, set dirty + schedule `cx.spawn` timer (~180 ms); in `ensure_discover_items`, skip if the query hasn't actually changed (compare against a `discover_filtered_query` field).
+- [x] **1.3** Keep `note_content_changed` **only** for discrete view changes: nav switch, tab, source, sort, view-size (and gate it: don't stagger-restart if the previous stagger is still running).
+- [x] **1.4** Same treatment in dialog search observer (`ensure_search_input`, dialogs.rs:406–429): no content-anim restart on keystroke; debounce the `search_all` call.
 
 ### Phase 2 — Make each frame cheap
-- [ ] **2.1** Precompute a per-item display model. Add `struct CatalogRowVM { title, author, desc, time_label, downloads_label, follows_label, loader_label, tags: Vec<String>, id_suffix }` built **once** when `ensure_discover_items` (re)builds the list (and when dialog search results are built). `render_catalog_card` then renders from `Rc<CatalogRowVM>` — no chrono parsing, no `format!` for labels, no repeated String clones per frame.
-- [ ] **2.2** Stable short element IDs: `java-discover-card-{row_index}` / `java-discover-install-{row_index}` (list identity is stable per page since items are re-derived only when dirty). Drop the long `format!` id strings.
-- [ ] **2.3** `search_all` (catalog.rs:116): filter to `Vec<&CatalogItem>` refs, sort the refs, clone only the top 16. Fixes dialogs.rs:959 path.
-- [ ] **2.4** Move `ensure_discover_items` filtering/sort behind the debounce from 1.2 (already flag-guarded; just avoid running it mid-animation every frame — it currently only runs when dirty, keep it that way).
-- [ ] **2.5** Dialog early-out in `render()` (mod.rs:1920–1922): return a no-op element (`div()`) when `!dialogs.create_open`, `!import_open`, `!icon_editor_open` respectively; guard each `render_*` body behind its open flag. (Confirm gpui-kit `MaterialDialog::modal(false)` still builds children — early-out removes that cost entirely.)
+- [x] **2.1** Precompute a per-item display model. Add `struct CatalogRowVM { title, author, desc, time_label, downloads_label, follows_label, loader_label, tags: Vec<String>, id_suffix }` built **once** when `ensure_discover_items` (re)builds the list (and when dialog search results are built). `render_catalog_card` then renders from `Rc<CatalogRowVM>` — no chrono parsing, no `format!` for labels, no repeated String clones per frame.
+- [x] **2.2** Stable short element IDs: `java-discover-card-{row_index}` / `java-discover-install-{row_index}` (list identity is stable per page since items are re-derived only when dirty). Drop the long `format!` id strings.
+- [x] **2.3** `search_all` (catalog.rs:116): filter to `Vec<&CatalogItem>` refs, sort the refs, clone only the top 16. Fixes dialogs.rs:959 path.
+- [x] **2.4** Move `ensure_discover_items` filtering/sort behind the debounce from 1.2 (already flag-guarded; just avoid running it mid-animation every frame — it currently only runs when dirty, keep it that way).
+- [x] **2.5** Dialog early-out in `render()` (mod.rs:1920–1922): return a no-op element (`div()`) when `!dialogs.create_open`, `!import_open`, `!icon_editor_open` respectively; guard each `render_*` body behind its open flag. (Confirm gpui-kit `MaterialDialog::modal(false)` still builds children — early-out removes that cost entirely.)
 - [ ] **2.6** While a dialog is open, skip rebuilding the tab body behind the scrim if gpui-kit draws a full-screen scrim anyway (measure first; skip if not provably safe).
 
 ### Phase 3 — Icon pipeline off the render thread
-- [ ] **3.1** In `catalog.rs` `icon_cache_path` (line 446): remove per-call `create_dir_all`; create the icons dir once at startup (or `LazyLock`-style once-flag).
-- [ ] **3.2** Bulk pre-seed: when a fetch outcome lands (mod.rs:528–543), scan the icons cache dir once into a `HashMap<url_hash, PathBuf>`; `icon_path_for` consults that map instead of stat-ing per icon per frame. Render path must do **zero** filesystem calls.
-- [ ] **3.3** Keep the 3-worker download queue + 120 ms batched notify as-is (it's already batched).
+- [x] **3.1** In `catalog.rs` `icon_cache_path` (line 446): remove per-call `create_dir_all`; create the icons dir once at startup (or `LazyLock`-style once-flag).
+- [x] **3.2** Bulk pre-seed: when a fetch outcome lands (mod.rs:528–543), scan the icons cache dir once into a `HashMap<url_hash, PathBuf>`; `icon_path_for` consults that map instead of stat-ing per icon per frame. Render path must do **zero** filesystem calls.
+- [x] **3.3** Keep the 3-worker download queue + 120 ms batched notify as-is (it's already batched).
 
 ### Phase 4 — Unblocking the create/import click path
-- [ ] **4.1** Run `create_java_instance` / `import_launcher_paths` via `cx.spawn` + background executor; show a busy state (spinner + disabled Create button) until done; keep dialog open on failure with the existing status line.
-- [ ] **4.2** Import dialog: disable "Import" while running; batch status updates.
+- [x] **4.1** Run `create_java_instance` / `import_launcher_paths` via `cx.spawn` + background executor; show a busy state (spinner + disabled Create button) until done; keep dialog open on failure with the existing status line.
+- [x] **4.2** Import dialog: disable "Import" while running; batch status updates.
 
 ### Phase 5 — Material UI 3 alignment pass
 Discover page:
-- [ ] **5.1** Standardize horizontal page padding to one value (suggest `rem(24.0)` to match dialogs; apply to Discover, Home, placeholders).
-- [ ] **5.2** Snap all chip/tag paddings & gaps to the 4dp grid: `px(8)/py(3)` chips, gaps `px(4)`/`px(8)`; audit every `px(…)` value in mod.rs 1300–1520.
-- [ ] **5.3** Give the card right column a fixed min width (e.g. `w(px(120.0))` + `items_end`) so Install buttons and stat rows align vertically across all cards; keep stat icon+label rows equal height.
-- [ ] **5.4** Header: align source chips to the headline block's end edge (`items_end`) or drop to a second row under the headline — pick one and keep subtitle + chips on the same baseline.
-- [ ] **5.5** Controls row: fixed-height row (`h(rem(36.0))`), spinner + count label vertically centered to match the sort/view buttons; reserve spinner space so the count doesn't shift when loading starts/stops.
-- [ ] **5.6** Notice banner: render as an overlay strip or reserve fixed height to avoid pushing the list; full width consistent with list width.
-- [ ] **5.7** Copy fix: "Browse projects fetched into launcher/html" → "Browse mods and modpacks from Modrinth & CurseForge".
+- [x] **5.1** Standardize horizontal page padding to one value (suggest `rem(24.0)` to match dialogs; apply to Discover, Home, placeholders).
+- [x] **5.2** Snap all chip/tag paddings & gaps to the 4dp grid: `px(8)/py(3)` chips, gaps `px(4)`/`px(8)`; audit every `px(…)` value in mod.rs 1300–1520.
+- [x] **5.3** Give the card right column a fixed min width (e.g. `w(px(120.0))` + `items_end`) so Install buttons and stat rows align vertically across all cards; keep stat icon+label rows equal height.
+- [x] **5.4** Header: align source chips to the headline block's end edge (`items_end`) or drop to a second row under the headline — pick one and keep subtitle + chips on the same baseline.
+- [x] **5.5** Controls row: fixed-height row (`h(rem(36.0))`), spinner + count label vertically centered to match the sort/view buttons; reserve spinner space so the count doesn't shift when loading starts/stops.
+- [x] **5.6** Notice banner: render as an overlay strip or reserve fixed height to avoid pushing the list; full width consistent with list width.
+- [x] **5.7** Copy fix: "Browse projects fetched into launcher/html" → "Browse mods and modpacks from Modrinth & CurseForge".
 
 Create dialog / icon editor / import:
-- [ ] **5.8** Unify dialog frames: same width class for all three (560 px is fine) and same `DialogSize` semantics; same content padding `px(rem(24.0))`, `pt(rem(8.0))`, `pb(rem(8.0))` for create, icon editor and import bodies.
-- [ ] **5.9** Replace the version "button-as-select" hack with a proper outlined select field look: left-aligned value (BodyLarge), trailing `expand_more` icon with fixed 12dp end padding, fixed height matching `TextField` outlined (same 56dp-ish rhythm as the name field).
-- [ ] **5.10** Version panel: remove the `mt` margin animation (sibling jump); either fixed slot (panel space reserved) or absolute-positioned overlay below the field; keep opacity/slide via transform only.
-- [ ] **5.11** Status line: reserve a fixed-height slot (e.g. `min_h(rem(20.0))`) in custom + import pages so appearing status text doesn't shift fields.
-- [ ] **5.12** Custom page header: align icon preview and name column (`items_center` or give the row a fixed height = preview height); unify icon-button row gaps to `rem(8.0)`.
-- [ ] **5.13** Icon editor: bg swatches and symbol tiles same size (44×44), same gap (`rem(8.0)`), same radius; match left column width to content and center previews.
-- [ ] **5.14** Import rows: uniform card padding (`px(rem(12.0))`, `py(rem(8.0))`), remove-button right-aligned with consistent hit area; align with the full-width "Add launcher path" button width.
-- [ ] **5.15** Choose page: 2×2 option cards — verify equal heights per row (`items_stretch`), consistent `gap(rem(12.0))`, divider row vertical alignment.
+- [x] **5.8** Unify dialog frames: same width class for all three (560 px is fine) and same `DialogSize` semantics; same content padding `px(rem(24.0))`, `pt(rem(8.0))`, `pb(rem(8.0))` for create, icon editor and import bodies.
+- [x] **5.9** Replace the version "button-as-select" hack with a proper outlined select field look: left-aligned value (BodyLarge), trailing `expand_more` icon with fixed 12dp end padding, fixed height matching `TextField` outlined (same 56dp-ish rhythm as the name field).
+- [x] **5.10** Version panel: remove the `mt` margin animation (sibling jump); either fixed slot (panel space reserved) or absolute-positioned overlay below the field; keep opacity/slide via transform only.
+- [x] **5.11** Status line: reserve a fixed-height slot (e.g. `min_h(rem(20.0))`) in custom + import pages so appearing status text doesn't shift fields.
+- [x] **5.12** Custom page header: align icon preview and name column (`items_center` or give the row a fixed height = preview height); unify icon-button row gaps to `rem(8.0)`.
+- [x] **5.13** Icon editor: bg swatches and symbol tiles same size (44×44), same gap (`rem(8.0)`), same radius; match left column width to content and center previews.
+- [x] **5.14** Import rows: uniform card padding (`px(rem(12.0))`, `py(rem(8.0))`), remove-button right-aligned with consistent hit area; align with the full-width "Add launcher path" button width.
+- [x] **5.15** Choose page: 2×2 option cards — verify equal heights per row (`items_stretch`), consistent `gap(rem(12.0))`, divider row vertical alignment.
 
 ### Phase 6 — Verify (definition of done)
 - [ ] **6.1** `cargo build --release` clean, no new warnings.

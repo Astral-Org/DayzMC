@@ -2,7 +2,7 @@
 
 - **What:** build plan for fixing lag in the Discover tab + instance-create/import/icon-editor menus and correcting M3 alignment in `client/java`. Authoritative document: [PLAN.md](PLAN.md). Code-level evidence check: [VERIFICATION.md](VERIFICATION.md).
 - **Baseline:** commit `db4de0652284` ("Nightly 17.12.26/1"), branch `main`.
-- **Status:** PLAN ONLY — no code changed in this commit. A separate build session implements the plan.
+- **Status:** build session executed 2026-12-17 — phases 1–5 are on `main` as commits `745385d`, `bb3207b`, `5268880`, `87cbdab` (see [STATUS.md](STATUS.md) for deviations and the pending manual matrix). PLAN ONLY content below is historical.
 
 ## Rules for the build session
 1. Execute phases strictly in order: 0 → 1 → 2 → 3 → 4 → 5 → 6. Phases 1–4 are performance, phase 5 is pure layout — do not mix them in one commit.
