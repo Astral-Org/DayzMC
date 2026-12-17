@@ -110,6 +110,13 @@ pub(super) struct JavaDialogs {
     pub page_t: M3Motion,
     pub import_open: bool,
 
+    /// Account dialog: shows the signed-in profile and (after a Microsoft
+    /// account exists) the offline-mode switch.
+    pub account_open: bool,
+    pub offline_name_input: Option<Entity<InputState>>,
+    pub account_status: Option<String>,
+    pub account_status_error: bool,
+
     pub search_input: Option<Entity<InputState>>,
     pub search_query: String,
     pub name_input: Option<Entity<InputState>>,
@@ -164,6 +171,10 @@ impl JavaDialogs {
             page: CreatePage::Choose,
             page_t: M3Motion::spatial(1.0, now_ms),
             import_open: false,
+            account_open: false,
+            offline_name_input: None,
+            account_status: None,
+            account_status_error: false,
             search_input: None,
             search_query: String::new(),
             name_input: None,
@@ -409,6 +420,80 @@ impl JavaClientView {
     fn close_import_dialog(&mut self, cx: &mut Context<Self>) {
         self.dialogs.import_open = false;
         self.dialogs.import_add_mode = false;
+        cx.notify();
+    }
+
+    // ── Account dialog (offline mode lives here, gated on Microsoft) ───────
+
+    pub(super) fn open_account_dialog(&mut self, cx: &mut Context<Self>) {
+        self.dialogs.account_open = true;
+        self.dialogs.account_status = None;
+        self.dialogs.account_status_error = false;
+        cx.notify();
+    }
+
+    fn close_account_dialog(&mut self, cx: &mut Context<Self>) {
+        self.dialogs.account_open = false;
+        self.dialogs.account_status = None;
+        self.dialogs.account_status_error = false;
+        cx.notify();
+    }
+
+    fn ensure_offline_name_input(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        if self.dialogs.offline_name_input.is_none() {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Player"));
+            self.dialogs.offline_name_input = Some(input);
+        }
+        self.dialogs.offline_name_input.clone().unwrap()
+    }
+
+    /// Switch the launcher to an offline profile. Only reachable from the
+    /// account dialog, which shows offline mode after a Microsoft account
+    /// has signed in at least once.
+    fn submit_offline_mode(&mut self, cx: &mut Context<Self>) {
+        let name = self
+            .dialogs
+            .offline_name_input
+            .as_ref()
+            .map(|i| i.read(cx).value().trim().to_string())
+            .unwrap_or_default();
+        if name.is_empty() {
+            self.dialogs.account_status = Some("Please enter a username.".into());
+            self.dialogs.account_status_error = true;
+            cx.notify();
+            return;
+        }
+
+        let session = crate::auth::AuthSession {
+            mc_access_token: String::new(),
+            ms_refresh_token: String::new(),
+            username: name.clone(),
+            uuid: uuid::Uuid::new_v4().to_string(),
+            expires_at: 0,
+        };
+        if let Err(e) = crate::auth::save_session(&session) {
+            self.dialogs.account_status = Some(format!("Could not save session: {e}"));
+            self.dialogs.account_status_error = true;
+            cx.notify();
+            return;
+        }
+        // Also register the profile in Users/login_session.json, matching
+        // the Android port (the old desktop offline page skipped this).
+        if let Err(e) = crate::data::save_offline_session(&name, &session.uuid) {
+            self.dialogs.account_status = Some(format!("Could not save offline account: {e}"));
+            self.dialogs.account_status_error = true;
+            cx.notify();
+            return;
+        }
+
+        tracing::info!("Switched to offline session for {}", name);
+        self.dialogs.account_open = false;
+        self.dialogs.account_status = None;
+        self.notice = Some((format!("Playing offline as {name}"), false));
         cx.notify();
     }
 
@@ -993,6 +1078,165 @@ impl JavaClientView {
                             this.submit_custom_instance(cx);
                         })),
                 );
+        }
+        dialog
+    }
+
+    /// Account dialog — the only place offline mode is offered, and only
+    /// after a Microsoft account exists (`data::has_microsoft_account()`).
+    pub(super) fn render_account_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let view = cx.entity().downgrade();
+        let has_ms = crate::data::has_microsoft_account();
+
+        let username = crate::data::active_username().unwrap_or_else(|| "Not signed in".into());
+        let kind_label = match crate::data::active_account_kind() {
+            Some("microsoft") => "Microsoft account",
+            Some("offline") => "Offline profile",
+            _ => "No active session",
+        };
+
+        let profile_row = MaterialCard::new("account-profile", CardVariant::Filled)
+            .rounded(px(16.0))
+            .w_full()
+            .px(rem(12.0))
+            .py(rem(10.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(rem(12.0))
+                    .child(
+                        div()
+                            .size(rem(36.0))
+                            .rounded_full()
+                            .bg(color(ColorRole::SECONDARY_CONTAINER))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(role_icon(
+                                "account_circle",
+                                20.0,
+                                ColorRole::ON_SECONDARY_CONTAINER,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(rem(2.0))
+                            .child(
+                                m3_type(div(), TypeRole::TitleMedium)
+                                    .text_color(color(ColorRole::ON_SURFACE))
+                                    .child(username),
+                            )
+                            .child(
+                                m3_type(div(), TypeRole::BodySmall)
+                                    .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                                    .child(kind_label),
+                            ),
+                    ),
+            );
+
+        let offline_section: AnyElement = if has_ms {
+            let input = self.ensure_offline_name_input(window, cx);
+            div()
+                .flex()
+                .flex_col()
+                .gap(rem(10.0))
+                .child(field_label("Offline mode"))
+                .child(
+                    div().w_full().child(
+                        TextField::new("account-offline-name", &input)
+                            .w_full()
+                            .variant(TextFieldVariant::Outlined),
+                    ),
+                )
+                .child(
+                    m3_type(div(), TypeRole::BodySmall)
+                        .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                        .child(
+                            "Play without signing in each time. Multiplayer servers may not \
+                             accept an offline profile.",
+                        ),
+                )
+                .when_some(
+                    status_line(
+                        self.dialogs.account_status.clone(),
+                        self.dialogs.account_status_error,
+                    ),
+                    |el, status| el.child(status),
+                )
+                .into_any_element()
+        } else {
+            MaterialCard::new("account-offline-locked", CardVariant::Filled)
+                .rounded(px(16.0))
+                .w_full()
+                .px(rem(12.0))
+                .py(rem(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(rem(12.0))
+                        .child(role_icon("lock", 20.0, ColorRole::ON_SURFACE_VARIANT))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(rem(2.0))
+                                .child(
+                                    m3_type(div(), TypeRole::LabelLarge)
+                                        .text_color(color(ColorRole::ON_SURFACE))
+                                        .child("Offline mode is locked"),
+                                )
+                                .child(
+                                    m3_type(div(), TypeRole::BodySmall)
+                                        .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                                        .child(
+                                            "Sign in with a Microsoft account from the login \
+                                             page first; offline mode unlocks after that.",
+                                        ),
+                                ),
+                        ),
+                )
+                .into_any_element()
+        };
+
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(rem(14.0))
+            .child(profile_row)
+            .child(offline_section);
+
+        let mut dialog = MaterialDialog::new("java-account-dialog")
+            .size(DialogSize::Small)
+            .width(480.0)
+            .headline("Account")
+            .close_button("Close")
+            .animation(DialogAnimation::SlideUp)
+            .modal(self.dialogs.account_open)
+            .content(body)
+            .on_dismiss({
+                let view = view.clone();
+                move |_window, cx| {
+                    let _ = view.update(cx, |this, cx| this.close_account_dialog(cx));
+                }
+            });
+
+        if has_ms {
+            dialog = dialog.action(
+                material_button("java-account-offline", ButtonVariant::Filled)
+                    .icon(button_icon("cloud_off"))
+                    .child("Play offline")
+                    .on_click(cx.listener(|this, _, _, cx| this.submit_offline_mode(cx))),
+            );
         }
         dialog
     }

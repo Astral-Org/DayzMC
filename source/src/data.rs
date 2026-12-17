@@ -276,6 +276,35 @@ pub fn has_active_session() -> bool {
         .is_some()
 }
 
+/// Signed-in username from `stored_session.json`, if any.
+pub fn active_username() -> Option<String> {
+    StoredSessionFile::load_or_init()
+        .ok()
+        .and_then(|f| f.active_username())
+}
+
+/// True when `Users/login_session.json` contains at least one Microsoft
+/// account — the gate for showing offline mode in the launcher UI.
+pub fn has_microsoft_account() -> bool {
+    LoginSessionFile::load_or_init()
+        .map(|f| !f.login_session.user_microsoft.is_empty())
+        .unwrap_or(false)
+}
+
+/// What kind of account the active session is: `"microsoft"`, `"offline"`,
+/// or `None` when nobody (or an unknown profile) is signed in.
+pub fn active_account_kind() -> Option<&'static str> {
+    let name = active_username()?;
+    let login = LoginSessionFile::load_or_init().ok()?;
+    if login.login_session.user_microsoft.contains_key(&name) {
+        Some("microsoft")
+    } else if login.login_session.user_offline.contains_key(&name) {
+        Some("offline")
+    } else {
+        None
+    }
+}
+
 /// Save a Microsoft-authenticated session into both JSON files.
 pub fn save_microsoft_session(
     username: &str,

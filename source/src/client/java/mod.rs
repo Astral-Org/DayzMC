@@ -795,6 +795,21 @@ impl JavaClientView {
                     .flex_row()
                     .items_center()
                     .gap(rem(4.0))
+                    .child({
+                        // Account entry: shows the active profile and hosts the
+                        // offline-mode switch (gated on a Microsoft account).
+                        let label = match crate::data::active_username() {
+                            Some(name) => format!("Account: {name}"),
+                            None => "Account".to_string(),
+                        };
+                        IconButton::new(
+                            "java-account",
+                            button_icon("account_circle"),
+                            label,
+                        )
+                        .button_size(ButtonSize::Small)
+                        .on_click(cx.listener(|this, _, _, cx| this.open_account_dialog(cx)))
+                    })
                     .child(
                         material_button("java-move-rust", ButtonVariant::Tonal)
                             .button_size(ButtonSize::Small)
@@ -2032,6 +2047,11 @@ impl Render for JavaClientView {
         } else {
             div().into_any_element()
         };
+        let account_dialog = if self.dialogs.account_open {
+            self.render_account_dialog(window, cx).into_any_element()
+        } else {
+            div().into_any_element()
+        };
 
         div()
             .size_full()
@@ -2057,5 +2077,6 @@ impl Render for JavaClientView {
             .child(create_dialog)
             .child(import_dialog)
             .child(icon_editor_dialog)
+            .child(account_dialog)
     }
 }

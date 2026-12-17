@@ -26,7 +26,7 @@ this file first and continue from the task tracker table below.
 |---|------|-------------|--------|--------|
 | 1 | Plan: make Java run on mobile | `dplan/2026-12-17-mobile-java-engine.md` + `engine/java/mobile/` scaffold | `17.12.26/13` (plan), `17.12.26/17` (scaffold) | in progress |
 | 2 | First login page: blue → purple (Microsoft style) | purple accents in `ui/screens/login/` | `17.12.26/14` | done |
-| 3 | Remove offline login entry; offline only after Microsoft login | Welcome has no offline button; offline lives behind an account dialog gated on a signed-in Microsoft account | `17.12.26/15` | pending |
+| 3 | Remove offline login entry; offline only after Microsoft login | Welcome has no offline button; offline lives behind an account dialog gated on a signed-in Microsoft account | `17.12.26/15` | done |
 | 4 | Java section QoL | instances list on Home, "Press N" shortcut, dismissible/auto notices, JDK detection, account chip | `17.12.26/16` | pending |
 | 5 | Merge Astral-Ports into DayzMC | `Android/` tree + adapted CI workflows + README section | `17.12.26/18` | pending |
 

@@ -17,10 +17,8 @@ use gpui_kit_material::prelude::*;
 use std::time::{Duration, Instant};
 
 pub mod microsoft;
-pub mod offline;
 
 use self::microsoft::MicrosoftLogin;
-use self::offline::OfflineLogin;
 use crate::ui::components::m3_pill::{m3_pill, rgba_hex, M3PillState, M3PillVariant};
 use crate::ui::root::RootView;
 
@@ -28,14 +26,12 @@ use crate::ui::root::RootView;
 pub enum LoginScreen {
     Welcome,
     Microsoft,
-    Offline,
 }
 
 fn screen_height(s: LoginScreen) -> f32 {
     match s {
         LoginScreen::Welcome => 460.0,
         LoginScreen::Microsoft => 640.0,
-        LoginScreen::Offline => 420.0,
     }
 }
 
@@ -56,10 +52,8 @@ pub struct LoginView {
     morph_id: Option<&'static str>,
     morph_initialized: bool,
     microsoft: Option<Entity<MicrosoftLogin>>,
-    offline: Option<Entity<OfflineLogin>>,
     start_time: Instant,
     btn_ms_pill: M3PillState,
-    btn_offline_pill: M3PillState,
     btn_notnow_pill: M3PillState,
     last_frame_time: Instant,
 }
@@ -76,10 +70,8 @@ impl LoginView {
             morph_id: None,
             morph_initialized: false,
             microsoft: None,
-            offline: None,
             start_time: Instant::now(),
             btn_ms_pill: M3PillState::new(0.0),
-            btn_offline_pill: M3PillState::new(0.0),
             btn_notnow_pill: M3PillState::new(0.0),
             last_frame_time: Instant::now(),
         }
@@ -116,29 +108,16 @@ impl LoginView {
         self.microsoft.clone().unwrap()
     }
 
-    fn ensure_offline(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Entity<OfflineLogin> {
-        if self.offline.is_none() {
-            let parent = cx.entity().downgrade();
-            self.offline = Some(cx.new(|cx| OfflineLogin::new(parent, window, cx)));
-        }
-        self.offline.clone().unwrap()
-    }
-
     fn render_screen_content(
         &mut self,
         screen: LoginScreen,
         now_ms: f64,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match screen {
             LoginScreen::Welcome => self.render_welcome(now_ms, cx).into_any_element(),
             LoginScreen::Microsoft => self.ensure_microsoft(cx).into_any_element(),
-            LoginScreen::Offline => self.ensure_offline(window, cx).into_any_element(),
         }
     }
 
@@ -160,28 +139,6 @@ impl LoginView {
                 .child("Sign in with Microsoft"),
             |this, _window, cx| {
                 this.navigate_to(LoginScreen::Microsoft, cx);
-            },
-            cx,
-        );
-
-        let offline_pill = m3_pill(
-            "login-btn-offline",
-            &mut self.btn_offline_pill,
-            |v: &mut LoginView| &mut v.btn_offline_pill,
-            M3PillVariant::Outlined {
-                bg: 0x000000,
-                border: 0x8379A8,
-                fg: 0xC5BFE3,
-            },
-            Some(480.0),
-            50.0,
-            now_ms,
-            div()
-                .text_size(px(14.5))
-                .text_color(rgba_hex(0xC5BFE3, 0.92))
-                .child("Sign in with Offline Account"),
-            |this, _window, cx| {
-                this.navigate_to(LoginScreen::Offline, cx);
             },
             cx,
         );
@@ -242,7 +199,6 @@ impl LoginView {
                     .gap(px(12.0))
                     .mt(px(18.0))
                     .child(ms_pill)
-                    .child(offline_pill)
                     .child(notnow_pill),
             )
     }
@@ -265,7 +221,6 @@ impl Render for LoginView {
 
         let now_ms = self.start_time.elapsed().as_secs_f64() * 1000.0;
         let pills_unsettled = self.btn_ms_pill.tick(now_ms)
-            || self.btn_offline_pill.tick(now_ms)
             || self.btn_notnow_pill.tick(now_ms);
         if pills_unsettled {
             window.request_animation_frame();
@@ -284,11 +239,6 @@ impl Render for LoginView {
                     LoginScreen::Microsoft => {
                         if self.screen != LoginScreen::Microsoft {
                             self.microsoft = None;
-                        }
-                    }
-                    LoginScreen::Offline => {
-                        if self.screen != LoginScreen::Offline {
-                            self.offline = None;
                         }
                     }
                     LoginScreen::Welcome => {}
