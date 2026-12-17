@@ -15,8 +15,9 @@ This place owns both build targets of the vendored tree:
 The tree is platform neutral — every `horizon-*` engine crate builds on any
 desktop target — so both targets compile the **same** vendored source; only the
 entry crate and packaging differ. The desktop launcher
-([`../source/`](../source/)) is what drives the desktop build: its Engine
-Select *"Choose Rust"* button detects `dist/horizon-client` and launches it.
+([`../source/`](../source/)) is what drives the desktop build: the **Horizon
+engine** card on its Home page and the Engine Select *"Choose Rust"* button
+detect `dist/horizon-client` and launch it.
 
 This is the engine side of the Astral stack. The
 [DayzMC Android launcher](https://github.com/Astral-Org/Astral-Ports) (in the
@@ -165,8 +166,9 @@ Kept verbatim because the builds need them: **all 79 workspace members**,
 ## Running
 
 - **Desktop:** any machine the client's renderer supports (Vulkan/wgpu); the
-  DayzMC launcher's Engine Select *"Choose Rust"* launches the detected build
-  (or set `HORIZON_CLIENT_BIN` to point at one).
+  DayzMC launcher launches the detected build from the **Horizon engine**
+  card on its Home page, or via Engine Select *"Choose Rust"* (or set
+  `HORIZON_CLIENT_BIN` to point at one).
 - **Device (Android):** ARM64 phone, Android 8.0+ (API 26), Vulkan support.
   Tested upstream on Galaxy A14 5G / A32.
 - **Sign-in:** a Microsoft account that owns Minecraft: Java Edition. Release
@@ -187,7 +189,7 @@ OR MICROSOFT. Minecraft is a trademark of Mojang Synergies AB. See the
 - [x] Vendor the Horizon implementation (meridian) into `source/`
 - [x] Linux build script for Android (`ci/build-apk.sh` — local, no CI)
 - [x] Desktop build (`ci/build-desktop.sh` — local, no CI)
-- [x] Desktop launcher wiring: DayzMC Engine Select *"Choose Rust"* launches the detected desktop build
+- [x] Desktop launcher wiring: Engine Select *"Choose Rust"* **and the Home page's Horizon engine card** launch the detected desktop build
 - [ ] Android launcher wiring: DayzMC Android's Engine Select *"Rust engine"* card still reserved
 - [ ] Release signing + GitHub Releases (`horizon-android-*` tags, like DayzMC)
 - [ ] Track upstream meridian: re-vendor with the same trim when upstream

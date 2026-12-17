@@ -112,3 +112,16 @@ DayzMC/
 | `Nightly 18.12.26/23` | DayzMC | Java UI: Horizon engine card on Home (status, Play Horizon, build command, Recheck) |
 
 Push both with the PAT directly to `main` — no PRs, no workflow dispatch.
+
+## Status
+
+| Item | State |
+| --- | --- |
+| §1 Astral-Ports safety sync (5 files) | done — `Nightly 18.12.26/13` in Astral-Ports, pushed |
+| §2 structure cleanup | done — `Nightly 18.12.26/22` (Android/, .github/, _test_gitpy/ gone; Readme/ → assets/) |
+| §3 Horizon card in the Java UI | done — `Nightly 18.12.26/23` (`source/src/client/java/mod.rs` Home page; `cargo check` + `cargo check --tests` + clippy clean of new warnings — the full test link needs system X11 libs the sandbox lacks, as before) |
+| §4 README rewrite | done — with §2 (root README) and §3 (Horizon/README Home-card mentions) |
+
+No workflows exist in the repo and none were dispatched after pushing — the
+user compiles by themselves (`cd source && cargo run --release`,
+`Horizon/ci/build-desktop.sh`).
