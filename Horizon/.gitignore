@@ -1,0 +1,2 @@
+# Built binaries never belong in git.
+/dist/

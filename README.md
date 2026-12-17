@@ -81,18 +81,27 @@ If you enjoy using **DayzMC**, consider giving the repository a star to support 
 
 ---
 
-## Android ports
+## The Horizon engine + Android ports
 
-DayzMC's Android places live in this repository (merged from the former
-[Astral-Ports](https://github.com/Astral-Org/Astral-Ports) repo):
+The **Horizon** engine — the Rust reimplementation of Minecraft: Java Edition
+([10yukine/meridian](https://github.com/10yukine/meridian)) behind the
+launcher's *"Rust engine"* mode — is vendored in
+[`Horizon/`](Horizon/README.md), which owns **both build targets**: the desktop
+game client (`ci/build-desktop.sh` → `dist/horizon-client`, launched by the
+desktop Engine Select *"Choose Rust"* button) and the Android APK
+(`ci/build-apk.sh`). DayzMC's Android places (merged from the former
+[Astral-Ports](https://github.com/Astral-Org/Astral-Ports) repo) live in
+[`Android/`](Android/):
 
-| Port | Path | What it is | CI APK |
+| Port | Path | What it is | CI artifact |
 | :--- | :--- | :--- | :--- |
-| DayzMC | [`Android/DayzMC/`](Android/DayzMC/README.md) | Jetpack Compose / Material 3 port of this launcher (Microsoft auth, Discover, instances, skins) | `android-build` → `DayzMC-debug-apk` |
-| Horizon | [`Android/Horizon/`](Android/Horizon/README.md) | Horizon — the Rust reimplementation of Minecraft: Java Edition — on Android (NativeActivity + Vulkan + touch controls), vendored from [10yukine/meridian](https://github.com/10yukine/meridian) | `horizon-android-build` → `Horizon-debug-apk` |
+| Horizon (desktop) | [`Horizon/`](Horizon/README.md) | The vendored engine's desktop client build — what the Rust mode launches | `horizon-desktop-build` → `Horizon-desktop-client` |
+| Horizon (Android) | [`Horizon/`](Horizon/README.md) | Horizon on Android (NativeActivity + Vulkan + touch controls) | `horizon-android-build` → `Horizon-debug-apk` |
+| DayzMC (Android) | [`Android/DayzMC/`](Android/DayzMC/README.md) | Jetpack Compose / Material 3 port of this launcher (Microsoft auth, Discover, instances, skins) | `android-build` → `DayzMC-debug-apk` |
 
-The Engine Select *"Rust engine"* card is reserved to drive the Horizon port;
-both ports share the same data-folder formats where applicable.
+The Engine Select *"Rust engine"* card drives the Horizon port — on desktop it
+detects and launches the built client; the Android app's card is still
+reserved. Both sides share the same data-folder formats where applicable.
 
 ---
 

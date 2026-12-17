@@ -2,7 +2,7 @@
 
 Runs Minecraft: Java Edition's JVM on mobile — the "Java engine" half of the
 launcher's Android story (the Rust engine half is the Horizon port under
-`Android/Horizon/`).
+[`Horizon/`](../../../Horizon/README.md)).
 
 - **Plan**: [`dplan/2026-12-17-mobile-java-engine.md`](../../dplan/2026-12-17-mobile-java-engine.md)
 - **Prior art**: [`docs/prior-art.md`](docs/prior-art.md) (PojavLauncher,
