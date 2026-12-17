@@ -9,9 +9,10 @@ use gpui_kit_material::prelude::*;
 use std::sync::mpsc;
 use std::thread;
 
-use super::{LoginScreen, LoginView};
+use super::{LoginScreen, LoginView, login_shape_deco};
 use crate::auth;
 use crate::data;
+use crate::ui::components::m3_pill::rgba_hex;
 
 pub struct MicrosoftLogin {
     parent: WeakEntity<LoginView>,
@@ -238,18 +239,29 @@ impl Render for MicrosoftLogin {
         let code = self.user_code.clone().unwrap_or_else(|| "LOADING".into());
 
         div()
+            .relative()
             .flex()
             .flex_col()
             .gap(px(16.0))
             .child(
                 div()
-                    .text_size(px(14.0))
-                    .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                    .child("Microsoft account"),
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(super::ms_logo(21.0))
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgba_hex(0xCFC6FF, 1.0))
+                            .child("Microsoft account"),
+                    ),
             )
             .child(
                 div()
-                    .text_size(px(30.0))
+                    .text_size(px(28.0))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(color(ColorRole::ON_SURFACE))
                     .child("Sign in to play"),
             )
@@ -269,7 +281,7 @@ impl Render for MicrosoftLogin {
                 div()
                     .w_full()
                     .mt(px(8.0 + code_slide))
-                    .bg(color(ColorRole::SURFACE_CONTAINER_HIGHEST))
+                    .bg(rgba_hex(0x5B5FC7, 0.16))
                     .rounded(px(16.0))
                     .p(px(18.0))
                     .flex()
@@ -291,7 +303,7 @@ impl Render for MicrosoftLogin {
                             .child(
                                 div()
                                     .text_size(px(28.0))
-                                    .text_color(color(ColorRole::ON_SURFACE))
+                                    .text_color(rgba_hex(0xCFC6FF, 1.0))
                                     .child(code.clone()),
                             ),
                     )

@@ -28,6 +28,75 @@ pub enum LoginScreen {
     Microsoft,
 }
 
+/// The Microsoft four-square logo mark (Fluent brand colors).
+pub(crate) fn ms_logo(size: f32) -> Div {
+    let gap = size * 0.08;
+    let cell = (size - gap) / 2.0;
+    let square = |hex: u32| div().size(px(cell)).bg(rgba_hex(hex, 1.0));
+    div()
+        .size(px(size))
+        .flex()
+        .flex_col()
+        .gap(px(gap))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(gap))
+                .child(square(0xF25022))
+                .child(square(0x7FBA00)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(gap))
+                .child(square(0x00A4EF))
+                .child(square(0xFFB900)),
+        )
+}
+
+/// Decorative M3 Expressive shapes in Microsoft purple, painted behind the
+/// login card content (low-alpha, non-interactive).
+pub(crate) fn login_shape_deco() -> impl IntoElement {
+    use gpui_kit_material::shapes::{ShapeFrame, ShapeKind};
+
+    div()
+        .absolute()
+        .inset_0()
+        .overflow_hidden()
+        .child(
+            canvas(
+                |_, _, _| {},
+                |bounds, _, window, _| {
+                    // Top-right cookie.
+                    let mut center = bounds.center();
+                    center.x = center.x + bounds.size.width * 0.5 - px(46.0);
+                    center.y = center.y - bounds.size.height * 0.5 + px(40.0);
+                    let frame = ShapeFrame {
+                        rotation_degrees: 18.0,
+                        ..ShapeFrame::still(ShapeKind::Cookie12Sided)
+                    };
+                    if let Some(path) = frame.path(center, 92.0) {
+                        window.paint_path(path, rgba_hex(0x7A5AF8, 0.16));
+                    }
+                    // Bottom-left clover.
+                    let mut center = bounds.center();
+                    center.x = center.x - bounds.size.width * 0.5 + px(34.0);
+                    center.y = center.y + bounds.size.height * 0.5 - px(30.0);
+                    let frame = ShapeFrame {
+                        rotation_degrees: -12.0,
+                        ..ShapeFrame::still(ShapeKind::Clover4Leaf)
+                    };
+                    if let Some(path) = frame.path(center, 72.0) {
+                        window.paint_path(path, rgba_hex(0xCFC6FF, 0.12));
+                    }
+                },
+            )
+            .size_full(),
+        )
+}
+
 fn screen_height(s: LoginScreen) -> f32 {
     match s {
         LoginScreen::Welcome => 460.0,
@@ -122,20 +191,27 @@ impl LoginView {
     }
 
     fn render_welcome(&mut self, now_ms: f64, cx: &mut Context<Self>) -> impl IntoElement {
+        // M365 purple CTA with the Microsoft mark + white content.
         let ms_pill = m3_pill(
             "login-btn-ms",
             &mut self.btn_ms_pill,
             |v: &mut LoginView| &mut v.btn_ms_pill,
             M3PillVariant::Filled {
-                bg: 0xCFC6FF,
-                fg: 0x2B1C7B,
+                bg: 0x5B5FC7,
+                fg: 0xFFFFFF,
             },
             Some(480.0),
             52.0,
             now_ms,
             div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap(px(10.0))
                 .text_size(px(15.0))
-                .text_color(rgba_hex(0x2B1C7B, 1.0))
+                .text_color(rgba_hex(0xFFFFFF, 1.0))
+                .child(ms_logo(17.0))
                 .child("Sign in with Microsoft"),
             |this, _window, cx| {
                 this.navigate_to(LoginScreen::Microsoft, cx);
@@ -169,13 +245,23 @@ impl LoginView {
             .gap(px(16.0))
             .child(
                 div()
-                    .text_size(px(14.0))
-                    .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                    .child("Account"),
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(ms_logo(21.0))
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgba_hex(0xCFC6FF, 1.0))
+                            .child("Microsoft account"),
+                    ),
             )
             .child(
                 div()
-                    .text_size(px(32.0))
+                    .text_size(px(28.0))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(color(ColorRole::ON_SURFACE))
                     .child("Sign in to play"),
             )
@@ -294,7 +380,10 @@ impl Render for LoginView {
             .relative()
             .overflow_hidden()
             .rounded(px(card_radius))
-            .bg(card_bg);
+            .bg(card_bg)
+            // Microsoft-purple M3 Expressive shape decoration, painted
+            // behind the content.
+            .child(login_shape_deco());
 
         if self.transitioning {
             let old_content =
