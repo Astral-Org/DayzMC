@@ -1,9 +1,12 @@
 # Builds the Horizon (Meridian) Android port APK for arm64-v8a.
 #
 # Heavy job: compiles the Horizon workspace natively (host mod tools +
-# aarch64 game library). Triggers only on changes under Android/Horizon/ or
-# this workflow file. The build steps live in Android/Horizon/ci/build-apk.sh
-# (Linux port of the upstream packaging/android/Build-Apk.ps1).
+# aarch64 game library). Manual dispatch only — no push/PR triggers, so it
+# never spends CI minutes on its own. The build steps live in
+# Horizon/ci/build-apk.sh (Linux port of the upstream
+# packaging/android/Build-Apk.ps1); the vendored tree moved from
+# Android/Horizon/ to Horizon/ (17.12.26/20-1) when the desktop build was
+# added — both targets share that tree.
 #
 # Ported from Astral-Ports `.github/workflows/horizon-android-build.yml`
 # when the Android ports were merged into this repository (Astral-Ports used
@@ -56,19 +59,19 @@ jobs:
       - name: Disk before build
         run: df -h /
 
-      # Build with the default target dir (Android/Horizon/source/target) —
+      # Build with the default target dir (Horizon/source/target) —
       # /mnt is not writable on hosted runners (first run failed with
       # "mkdir: Permission denied" on mkdir -p /mnt/horizon-target).
       - name: Build APK (dev, profile fast)
         run: |
-          Android/Horizon/ci/build-apk.sh fast
-          mkdir -p Android/Horizon/dist
-          cp Android/Horizon/source/target/android/meridian-dev-arm64-v8a.apk Android/Horizon/dist/
+          Horizon/ci/build-apk.sh fast
+          mkdir -p Horizon/dist
+          cp Horizon/source/target/android/meridian-dev-arm64-v8a.apk Horizon/dist/
           df -h /
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: Horizon-debug-apk
-          path: Android/Horizon/dist/meridian-dev-arm64-v8a.apk
+          path: Horizon/dist/meridian-dev-arm64-v8a.apk
           if-no-files-found: error
