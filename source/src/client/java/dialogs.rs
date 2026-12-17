@@ -87,23 +87,6 @@ impl LoaderKind {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum LoaderChannel {
-    Stable,
-    Latest,
-    Other,
-}
-
-impl LoaderChannel {
-    fn label(self) -> &'static str {
-        match self {
-            LoaderChannel::Stable => "Stable",
-            LoaderChannel::Latest => "Latest",
-            LoaderChannel::Other => "Other",
-        }
-    }
-}
-
 pub(super) struct JavaDialogs {
     pub create_open: bool,
     pub page: CreatePage,
@@ -123,7 +106,8 @@ pub(super) struct JavaDialogs {
     pub import_path_input: Option<Entity<InputState>>,
 
     pub loader: LoaderKind,
-    pub channel: LoaderChannel,
+    /// Selected loader version ("" = latest available).
+    pub loader_version: String,
     pub game_version: String,
     pub version_picker_open: bool,
     pub version_search_input: Option<Entity<InputState>>,
@@ -180,7 +164,7 @@ impl JavaDialogs {
             name_input: None,
             import_path_input: None,
             loader: LoaderKind::Vanilla,
-            channel: LoaderChannel::Stable,
+            loader_version: String::new(),
             game_version: String::new(),
             version_picker_open: false,
             version_search_input: None,
@@ -747,11 +731,24 @@ impl JavaClientView {
         } else {
             typed
         };
+        // Resolve the selected loader version ("" = latest listed build).
+        let loader_builds = self
+            .catalog
+            .loader_versions
+            .for_loader(loader.label(), &version);
+        let loader_version = if !self.dialogs.loader_version.is_empty() {
+            self.dialogs.loader_version.clone()
+        } else {
+            loader_builds
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "Latest".to_string())
+        };
         let mut cfg = InstanceConfig::new_java(
             name.clone(),
             loader.label(),
             version,
-            self.dialogs.channel.label(),
+            loader_version,
             self.dialogs.icon_seed,
         );
         cfg.icon_bg = Some(format!(
@@ -839,7 +836,6 @@ impl JavaClientView {
             }
         }
         self.dialogs.version_choices_total = all.len();
-        all.truncate(32);
         self.dialogs.version_choices_cache = all;
         self.dialogs.version_choices_dirty = false;
     }
@@ -852,6 +848,9 @@ impl JavaClientView {
     ) {
         self.dialogs.game_version = version;
         self.dialogs.version_picker_open = false;
+        // Per-game-version loader lists (Forge, NeoForge) change with the
+        // game version; fall back to the latest build.
+        self.dialogs.loader_version = String::new();
         self.dialogs.version_search_query.clear();
         self.dialogs.version_choices_dirty = true;
         if let Some(input) = self.dialogs.version_search_input.clone() {
@@ -1590,7 +1589,6 @@ impl JavaClientView {
         let page_p = page_t.clamp(0.0, 1.0);
 
         let name_input = self.ensure_name_input(window, cx);
-        let version_input = self.ensure_version_search_input(window, cx);
         let view = cx.entity().downgrade();
         let loader = self.dialogs.loader;
         let version = if self.dialogs.game_version.trim().is_empty() {
@@ -1698,141 +1696,8 @@ impl JavaClientView {
             .child(field_label("Game version"))
             .child(version_button);
 
-        if self.dialogs.version_picker_open {
-            let panel_p = self.dialogs.version_panel_t.sample(now).clamp(0.0, 1.0);
-            self.ensure_version_choices();
-            let filtered = self.dialogs.version_choices_cache.clone();
-            let total_choices = self.dialogs.version_choices_total;
 
-            let mut options = div()
-                .id("java-version-list")
-                .max_h(rem(220.0))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap(px(4.0));
-            if filtered.is_empty() {
-                options = options.child(
-                    m3_type(div(), TypeRole::BodyMedium)
-                        .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                        .px(rem(10.0))
-                        .py(rem(8.0))
-                        .child("No matching versions"),
-                );
-            } else {
-                let shown = filtered.len();
-                for (idx, (ver, kind_label)) in filtered.into_iter().enumerate() {
-                    let selected = ver == version;
-                    let view_opt = view.clone();
-                    let ver_for_click = ver.clone();
-                    let mut row_inner = div()
-                        .w_full()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap(rem(8.0))
-                        .child(
-                            m3_type(div(), TypeRole::BodyMedium)
-                                .text_color(color(ColorRole::ON_SURFACE))
-                                .child(ver.clone()),
-                        )
-                        .child(
-                            m3_type(div(), TypeRole::LabelSmall)
-                                .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                                .child(kind_label),
-                        );
-                    if selected {
-                        row_inner = row_inner.child(role_icon(
-                            "check",
-                            18.0,
-                            ColorRole::PRIMARY,
-                        ));
-                    }
-                    let option = MaterialCard::new(
-                        format!("java-version-option-{idx}-{ver}"),
-                        CardVariant::Filled,
-                    )
-                    .rounded(px(12.0))
-                    .selected(selected)
-                    .w_full()
-                    .min_h(px(44.0))
-                    .px(rem(12.0))
-                    .py(px(10.0))
-                    .accessibility_label(ver.clone())
-                    .on_click(move |_, window, cx| {
-                        let ver = ver_for_click.clone();
-                        let _ = view_opt.update(cx, |this, cx| {
-                            this.select_game_version(ver, window, cx);
-                        });
-                    })
-                    .child(row_inner);
-                    options = options.child(option);
-                }
-                if total_choices > shown {
-                    options = options.child(
-                        m3_type(div(), TypeRole::LabelSmall)
-                            .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                            .px(rem(10.0))
-                            .py(px(6.0))
-                            .child(format!(
-                                "Showing {shown} of {total_choices} versions — search to narrow."
-                            )),
-                    );
-                }
-            }
-
-            let panel = MaterialCard::new("java-version-panel", CardVariant::Elevated)
-                .rounded(px(18.0))
-                .w_full()
-                .p(rem(12.0))
-                // m3/5: no margin animation — it shifted every sibling field
-                // while the panel opened. Opacity fade only.
-                .opacity((0.2 + 0.8 * panel_p).clamp(0.0, 1.0))
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .gap(rem(8.0))
-                        .pt(px(2.0))
-                        .child(
-                            TextField::new("java-version-search", &version_input)
-                                .w_full()
-                                .leading_icon(role_icon(
-                                    "search",
-                                    20.0,
-                                    ColorRole::ON_SURFACE_VARIANT,
-                                ))
-                                .variant(TextFieldVariant::Outlined)
-                                .shape(TextFieldShape::Rounded),
-                        )
-                        .child(options),
-                );
-            version_field = version_field.child(panel);
-        }
-
-        let channels = [
-            LoaderChannel::Stable,
-            LoaderChannel::Latest,
-            LoaderChannel::Other,
-        ];
-        let mut channel_row = div().flex().flex_row().flex_wrap().gap(rem(8.0));
-        for (i, ch) in channels.into_iter().enumerate() {
-            let selected = self.dialogs.channel == ch;
-            let view_chip = view.clone();
-            channel_row = channel_row.child(
-                FilterChip::new(format!("java-channel-{i}"), ch.label())
-                    .selected(selected)
-                    .on_toggle(move |_next, _window, cx| {
-                        let _ = view_chip.update(cx, |this, cx| {
-                            this.dialogs.channel = ch;
-                            cx.notify();
-                        });
-                    }),
-            );
-        }
-
+        // Version type flags (Vanilla only — modloaders stay on releases).
         let mut flags_row = div().flex().flex_row().flex_wrap().gap(rem(8.0));
         let flag_defs = [
             ("Release", self.dialogs.version_show_release, 0usize),
@@ -1879,6 +1744,9 @@ impl JavaClientView {
             );
         }
 
+        // Loader version: a real version list for Fabric / Forge / Quilt /
+        // NeoForge, fetched from each loader's metadata API and filtered by
+        // the selected game version. Vanilla keeps the version type flags.
         let loader_version_section = if loader == LoaderKind::Vanilla {
             div()
                 .flex()
@@ -1887,12 +1755,86 @@ impl JavaClientView {
                 .child(field_label("Game version type"))
                 .child(flags_row)
         } else {
+            let loader_builds = self
+                .catalog
+                .loader_versions
+                .for_loader(loader.label(), &version);
+            let selected_build = if !self.dialogs.loader_version.is_empty()
+                && loader_builds.iter().any(|v| v == &self.dialogs.loader_version)
+            {
+                self.dialogs.loader_version.clone()
+            } else {
+                loader_builds.first().cloned().unwrap_or_default()
+            };
+            let builds_label = if selected_build.is_empty() {
+                if loader_builds.is_empty() {
+                    "Latest".to_string()
+                } else {
+                    "Latest".to_string()
+                }
+            } else {
+                selected_build.clone()
+            };
+            let lv_trigger = material_button(
+                "java-loader-version",
+                ButtonVariant::Outlined,
+            )
+            .w_full()
+            .button_size(ButtonSize::Medium)
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(rem(12.0))
+                    .child(
+                        m3_type(div().flex_1(), TypeRole::BodyLarge)
+                            .text_color(color(ColorRole::ON_SURFACE))
+                            .child(format!(
+                                "{} {}",
+                                loader.label(),
+                                builds_label
+                            )),
+                    )
+                    .child(button_icon("expand_more")),
+            );
+            let lv_menu = MaterialMenu::new("java-loader-version-menu")
+                .max_height(360.0)
+                .items(loader_builds.iter().take(80).map(|build| {
+                    let view_item = view.clone();
+                    let picked = build.clone();
+                    MaterialMenuItem::new(picked.clone())
+                        .selected(picked == selected_build)
+                        .leading(button_icon("extension"))
+                        .on_click(move |_, _, cx| {
+                            let _ = view_item.update(cx, |this, cx| {
+                                this.dialogs.loader_version = picked.clone();
+                                cx.notify();
+                            });
+                        })
+                }));
+            let lv_popup = MenuPopup::new(
+                "java-loader-version-popup",
+                lv_trigger,
+                lv_menu,
+            );
             div()
                 .flex()
                 .flex_col()
                 .gap(rem(8.0))
                 .child(field_label("Loader version"))
-                .child(channel_row)
+                .child(lv_popup)
+                .child(
+                    m3_type(div(), TypeRole::BodySmall)
+                        .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                        .child(if loader_builds.is_empty() {
+                            "No loader list cached yet — the default build is used."
+                                .to_string()
+                        } else {
+                            format!("{} builds for {}", loader_builds.len(), version)
+                        }),
+                )
         };
 
         let status = status_line(self.dialogs.status.clone(), self.dialogs.status_error);
@@ -2375,5 +2317,229 @@ impl JavaClientView {
             .on_dismiss(move |_window, cx| {
                 let _ = view_dialog.update(cx, |this, cx| this.close_import_dialog(cx));
             })
+    }
+
+    /// Fullscreen game-version picker (Horizon-mobile style): every version
+    /// the manifest has is listed — no truncation, no "search to narrow"
+    /// hint. Search stays as an optional filter.
+    pub(super) fn render_version_picker(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let now = self.now_ms();
+        let panel_p = self.dialogs.version_panel_t.sample(now).clamp(0.0, 1.0);
+        let search = self.ensure_version_search_input(window, cx);
+        let is_vanilla = self.dialogs.loader == LoaderKind::Vanilla;
+        self.ensure_version_choices();
+        let total = self.dialogs.version_choices_total;
+        let loading_versions = self.loading_minecraft;
+
+        // Type filter chips (Vanilla only; modloaders are release-only).
+        let mut flags_row = div().flex().flex_row().flex_wrap().gap(rem(8.0));
+        if is_vanilla {
+            let flag_defs = [
+                ("Release", self.dialogs.version_show_release, 0usize),
+                ("Snapshots", self.dialogs.version_show_snapshot, 1usize),
+                ("Beta", self.dialogs.version_show_beta, 2usize),
+                ("Alpha", self.dialogs.version_show_alpha, 3usize),
+            ];
+            for (label, selected, flag_idx) in flag_defs {
+                let view_chip = cx.entity().downgrade();
+                flags_row = flags_row.child(
+                    FilterChip::new(format!("java-vpick-flag-{flag_idx}"), label)
+                        .selected(selected)
+                        .on_toggle(move |_next, _window, cx| {
+                            let _ = view_chip.update(cx, |this, cx| {
+                                match flag_idx {
+                                    0 => {
+                                        this.dialogs.version_show_release =
+                                            !this.dialogs.version_show_release
+                                    }
+                                    1 => {
+                                        this.dialogs.version_show_snapshot =
+                                            !this.dialogs.version_show_snapshot
+                                    }
+                                    2 => {
+                                        this.dialogs.version_show_beta =
+                                            !this.dialogs.version_show_beta
+                                    }
+                                    _ => {
+                                        this.dialogs.version_show_alpha =
+                                            !this.dialogs.version_show_alpha
+                                    }
+                                }
+                                if !this.dialogs.version_show_release
+                                    && !this.dialogs.version_show_snapshot
+                                    && !this.dialogs.version_show_beta
+                                    && !this.dialogs.version_show_alpha
+                                {
+                                    this.dialogs.version_show_release = true;
+                                }
+                                this.dialogs.version_choices_dirty = true;
+                                cx.notify();
+                            });
+                        }),
+                );
+            }
+        }
+
+        let search_field = TextField::new("java-vpick-search", &search)
+            .w_full()
+            .leading_icon(role_icon("search", 22.0, ColorRole::ON_SURFACE_VARIANT))
+            .variant(TextFieldVariant::Outlined)
+            .shape(TextFieldShape::Rounded);
+
+        // Virtualized: only the visible version rows are laid out / painted.
+        let choices_count = self.dialogs.version_choices_cache.len();
+        let version_list = uniform_list(
+            "java-vpick-list",
+            choices_count,
+            cx.processor(
+                move |this: &mut JavaClientView,
+                      range: Range<usize>,
+                      _window: &mut Window,
+                      cx: &mut Context<JavaClientView>| {
+                    let view = cx.entity().downgrade();
+                    let current = this.dialogs.game_version.clone();
+                    range
+                        .map(|idx| {
+                            let (ver, kind_label) =
+                                this.dialogs.version_choices_cache[idx].clone();
+                            let selected = ver == current;
+                            let ver_label = ver.clone();
+                            let view_row = view.clone();
+                            MaterialCard::new(
+                                format!("java-vpick-row-{idx}"),
+                                CardVariant::Filled,
+                            )
+                            .rounded(px(12.0))
+                            .selected(selected)
+                            .w_full()
+                            .min_h(px(46.0))
+                            .px(rem(14.0))
+                            .py(px(6.0))
+                            .mb(px(6.0))
+                            .accessibility_label(ver.clone())
+                            .on_click(move |_, window, cx| {
+                                let ver = ver.clone();
+                                let _ = view_row.update(cx, |this, cx| {
+                                    this.select_game_version(ver, window, cx);
+                                });
+                            })
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(rem(8.0))
+                                    .child(
+                                        m3_type(div(), TypeRole::BodyLarge)
+                                            .text_color(color(ColorRole::ON_SURFACE))
+                                            .child(ver_label),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(rem(8.0))
+                                            .child(
+                                                m3_type(div(), TypeRole::LabelSmall)
+                                                    .text_color(
+                                                        color(ColorRole::ON_SURFACE_VARIANT),
+                                                    )
+                                                    .child(kind_label),
+                                            )
+                                            .when(selected, |el| {
+                                                el.child(role_icon(
+                                                    "check",
+                                                    18.0,
+                                                    ColorRole::PRIMARY,
+                                                ))
+                                            }),
+                                    ),
+                            )
+                            .into_any_element()
+                        })
+                        .collect()
+                },
+            ),
+        )
+        .flex_1()
+        .min_h_0()
+        .pb(rem(16.0));
+
+        div()
+            .size_full()
+            .absolute()
+            .inset_0()
+            .bg(color(ColorRole::SURFACE))
+            .opacity((0.2 + 0.8 * panel_p).clamp(0.0, 1.0))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .w_full()
+                    .h(px(72.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(rem(12.0))
+                    .px(rem(24.0))
+                    .child(
+                        IconButton::new(
+                            "java-vpick-back",
+                            button_icon("arrow_back"),
+                            "Back to create instance",
+                        )
+                        .button_size(ButtonSize::Small)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.dialogs.version_picker_open = false;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        m3_type(div(), TypeRole::TitleLarge)
+                            .text_color(color(ColorRole::ON_SURFACE))
+                            .child("Select game version"),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(rem(8.0))
+                            .when(loading_versions, |el| {
+                                el.child(role_icon(
+                                    "sync",
+                                    16.0,
+                                    ColorRole::ON_SURFACE_VARIANT,
+                                ))
+                            })
+                            .child(
+                                m3_type(div(), TypeRole::LabelLarge)
+                                    .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                                    .child(format!("{total} versions")),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(rem(12.0))
+                    .px(rem(24.0))
+                    .pb(rem(12.0))
+                    .child(div().flex_1().min_w_0().child(search_field))
+                    .when(is_vanilla, |el| el.child(flags_row)),
+            )
+            .child(div().w_full().px(rem(24.0)).child(version_list))
+            .into_any_element()
     }
 }

@@ -153,10 +153,6 @@ impl SkinState {
     }
 }
 
-fn px_block(u: f32, w: f32, h: f32, hex: u32) -> Div {
-    div().w(px(u * w)).h(px(u * h)).bg(hex_rgba(hex, 1.0))
-}
-
 /// A stylized blocky avatar built entirely from M3 tonal color blocks.
 pub(super) fn blocky_avatar(preset: &SkinPreset, unit: f32) -> AnyElement {
     let u = unit;
@@ -520,7 +516,7 @@ impl JavaClientView {
                                     cx.notify();
                                 }
                             }))
-                            .on_scroll(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| {
+                            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
                                 let dy = f32::from(ev.delta.pixel_delta(px(20.0)).y);
                                 if dy.abs() > f32::EPSILON {
                                     let zoom = (this.skin_state.preview_zoom

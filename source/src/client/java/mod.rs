@@ -318,6 +318,7 @@ pub struct JavaClientView {
     loading_mr_modpacks: bool,
     loading_cf_mods: bool,
     loading_cf_modpacks: bool,
+    loading_loaders: bool,
     fetch_errors: Vec<String>,
     /// Generation counter for the notice auto-dismiss timer: a bumped
     /// generation cancels the pending clear (new notice or manual dismiss).
@@ -670,6 +671,7 @@ impl JavaClientView {
             loading_mr_modpacks: false,
             loading_cf_mods: false,
             loading_cf_modpacks: false,
+            loading_loaders: false,
             fetch_errors: Vec::new(),
             notice: None,
             notice_gen: 0,
@@ -775,6 +777,7 @@ impl JavaClientView {
             || self.loading_mr_modpacks
             || self.loading_cf_mods
             || self.loading_cf_modpacks
+            || self.loading_loaders
     }
 
     /// Set the notice banner message. Success notices auto-dismiss after
@@ -831,6 +834,7 @@ impl JavaClientView {
         self.loading_mr_modpacks = true;
         self.loading_cf_mods = true;
         self.loading_cf_modpacks = true;
+        self.loading_loaders = true;
         self.fetch_errors.clear();
         let (tx, rx) = mpsc::channel::<(FetchJob, Result<FetchOutcome, String>)>();
         let rx = Arc::new(Mutex::new(rx));
@@ -919,6 +923,10 @@ impl JavaClientView {
                 self.loading_cf_modpacks = false;
                 self.catalog.curseforge_modpacks = items;
             }
+            Ok(FetchOutcome::LoaderVersions(loaders)) => {
+                self.loading_loaders = false;
+                self.catalog.loader_versions = loaders;
+            }
             Err(error) => {
                 match job {
                     FetchJob::Minecraft => self.loading_minecraft = false,
@@ -926,6 +934,7 @@ impl JavaClientView {
                     FetchJob::ModrinthModpacks => self.loading_mr_modpacks = false,
                     FetchJob::CurseForgeMods => self.loading_cf_mods = false,
                     FetchJob::CurseForgeModpacks => self.loading_cf_modpacks = false,
+                    FetchJob::LoaderVersions => self.loading_loaders = false,
                 }
                 let label = match job {
                     FetchJob::Minecraft => "Minecraft versions",
@@ -933,6 +942,7 @@ impl JavaClientView {
                     FetchJob::ModrinthModpacks => "Modrinth modpacks",
                     FetchJob::CurseForgeMods => "CurseForge mods",
                     FetchJob::CurseForgeModpacks => "CurseForge modpacks",
+                    FetchJob::LoaderVersions => "Loader versions",
                 };
                 self.fetch_errors.push(format!("{label}: {error}"));
             }
@@ -2454,6 +2464,12 @@ impl Render for JavaClientView {
         } else {
             div().into_any_element()
         };
+        // Fullscreen version picker: covers every other layer while open.
+        let version_picker = if self.dialogs.version_picker_open {
+            self.render_version_picker(window, cx).into_any_element()
+        } else {
+            div().into_any_element()
+        };
 
         div()
             .size_full()
@@ -2494,5 +2510,6 @@ impl Render for JavaClientView {
             .child(import_dialog)
             .child(icon_editor_dialog)
             .child(account_dialog)
+            .child(version_picker)
     }
 }

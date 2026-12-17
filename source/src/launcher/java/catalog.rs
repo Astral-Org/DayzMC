@@ -24,6 +24,10 @@ pub const MODRINTH_MOD_FILE: &str = "modrinth_mod.json";
 pub const MODRINTH_MODPACKS_FILE: &str = "modrinth_modpacks.json";
 pub const CURSEFORGE_MOD_FILE: &str = "curseforge_mod.json";
 pub const CURSEFORGE_MODPACK_FILE: &str = "curseforge_modpack.json";
+pub const FABRIC_LOADER_FILE: &str = "fabric_loader.json";
+pub const QUILT_LOADER_FILE: &str = "quilt_loader.json";
+pub const NEOFORGE_FILE: &str = "neoforge_versions.json";
+pub const FORGE_METADATA_FILE: &str = "forge_metadata.json";
 
 #[derive(Clone, Debug)]
 pub struct MinecraftVersion {
@@ -94,6 +98,58 @@ pub struct CatalogCache {
     pub modrinth_modpacks: Vec<CatalogItem>,
     pub curseforge_mods: Vec<CatalogItem>,
     pub curseforge_modpacks: Vec<CatalogItem>,
+    /// Modloader versions (Fabric / Quilt / NeoForge / Forge), cached from
+    /// each loader's metadata API.
+    pub loader_versions: LoaderVersions,
+}
+
+/// Modloader versions by loader. Fabric and Quilt loaders work with any
+/// game version; NeoForge and Forge builds are filtered by game version.
+#[derive(Clone, Debug, Default)]
+pub struct LoaderVersions {
+    /// Fabric loader versions, newest first.
+    pub fabric: Vec<String>,
+    /// Quilt loader versions, newest first.
+    pub quilt: Vec<String>,
+    /// NeoForge builds, newest first (any game version).
+    pub neoforge: Vec<String>,
+    /// Forge builds keyed by game version, newest first.
+    pub forge: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+impl LoaderVersions {
+    pub fn is_empty(&self) -> bool {
+        self.fabric.is_empty()
+            && self.quilt.is_empty()
+            && self.neoforge.is_empty()
+            && self.forge.is_empty()
+    }
+
+    /// Loader builds for `loader` (its display name) usable with
+    /// `game_version`, newest first. Vanilla yields nothing.
+    pub fn for_loader(&self, loader: &str, game_version: &str) -> Vec<String> {
+        match loader {
+            "Fabric" => self.fabric.clone(),
+            "Quilt" => self.quilt.clone(),
+            // NeoForge builds for MC "1.21.4" are "21.4.x", for "26.4" they
+            // are "26.4.x": strip the leading "1." from the game version.
+            "NeoForge" => {
+                let prefix = strip_leading_one(game_version);
+                self.neoforge
+                    .iter()
+                    .filter(|v| v.starts_with(&format!("{prefix}.")))
+                    .cloned()
+                    .collect()
+            }
+            "Forge" => self.forge.get(game_version).cloned().unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// "1.21.4" -> "21.4"; "26.4" stays "26.4".
+fn strip_leading_one(game_version: &str) -> &str {
+    game_version.strip_prefix("1.").unwrap_or(game_version)
 }
 
 impl CatalogCache {
@@ -176,15 +232,18 @@ pub enum FetchJob {
     ModrinthModpacks,
     CurseForgeMods,
     CurseForgeModpacks,
+    /// All four loader version lists (Fabric / Quilt / NeoForge / Forge).
+    LoaderVersions,
 }
 
 impl FetchJob {
-    pub const ALL: [FetchJob; 5] = [
+    pub const ALL: [FetchJob; 6] = [
         FetchJob::Minecraft,
         FetchJob::ModrinthMods,
         FetchJob::ModrinthModpacks,
         FetchJob::CurseForgeMods,
         FetchJob::CurseForgeModpacks,
+        FetchJob::LoaderVersions,
     ];
 }
 
@@ -195,6 +254,7 @@ pub enum FetchOutcome {
     ModrinthModpacks(Vec<CatalogItem>),
     CurseForgeMods(Vec<CatalogItem>),
     CurseForgeModpacks(Vec<CatalogItem>),
+    LoaderVersions(LoaderVersions),
 }
 
 fn html_file(name: &str) -> Result<std::path::PathBuf> {
@@ -207,6 +267,11 @@ fn read_json(name: &str) -> Option<Value> {
     let path = html_file(name).ok()?;
     let raw = std::fs::read_to_string(path).ok()?;
     serde_json::from_str(&raw).ok()
+}
+
+fn read_text(name: &str) -> Option<String> {
+    let path = html_file(name).ok()?;
+    std::fs::read_to_string(path).ok()
 }
 
 fn write_json(name: &str, value: &Value) -> Result<()> {
@@ -242,6 +307,66 @@ fn string_list(value: Option<&Value>) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// Parse a Fabric/Quilt loader list (`[{ "version": "..", .. }]`),
+/// keeping the API order (newest first).
+pub fn parse_loader_list(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|entry| {
+                    let v = str_field(entry, "version");
+                    (!v.is_empty()).then_some(v)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Parse NeoForge's maven version list (`{ "versions": [..] }`). The API
+/// returns ascending chronological order; we return newest first with
+/// stable builds ahead of pre-releases.
+pub fn parse_neoforge(value: &Value) -> Vec<String> {
+    let mut versions: Vec<String> = value
+        .get("versions")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    versions.reverse();
+    versions.sort_by_key(|v| {
+        let prerelease = v.contains("alpha") || v.contains("beta");
+        std::cmp::Reverse((!prerelease,))
+    });
+    // `sort_by_key` is stable, so newest-first order is kept within each
+    // group (stable builds first, then pre-releases).
+    versions
+}
+
+/// Parse Forge's `maven-metadata.xml` text into game-version -> builds,
+/// newest first (the document lists newest first).
+pub fn parse_forge_metadata(xml: &str) -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut out: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    let mut rest = xml;
+    while let Some(start) = rest.find("<version>") {
+        let after = &rest[start + "<version>".len()..];
+        let Some(end) = after.find("</version>") else {
+            break;
+        };
+        let entry = &after[..end];
+        if let Some((mc, build)) = entry.split_once('-') {
+            if !mc.is_empty() && !build.is_empty() {
+                out.entry(mc.to_string()).or_default().push(build.to_string());
+            }
+        }
+        rest = &after[end + "</version>".len()..];
+    }
+    out
 }
 
 pub fn parse_minecraft(value: &Value) -> Vec<MinecraftVersion> {
@@ -430,6 +555,18 @@ pub fn load_cached() -> CatalogCache {
     }
     if let Some(v) = read_json(CURSEFORGE_MODPACK_FILE) {
         cache.curseforge_modpacks = parse_curseforge(&v, CatalogKind::Modpack);
+    }
+    if let Some(v) = read_json(FABRIC_LOADER_FILE) {
+        cache.loader_versions.fabric = parse_loader_list(&v);
+    }
+    if let Some(v) = read_json(QUILT_LOADER_FILE) {
+        cache.loader_versions.quilt = parse_loader_list(&v);
+    }
+    if let Some(v) = read_json(NEOFORGE_FILE) {
+        cache.loader_versions.neoforge = parse_neoforge(&v);
+    }
+    if let Some(xml) = read_text(FORGE_METADATA_FILE) {
+        cache.loader_versions.forge = parse_forge_metadata(&xml);
     }
     cache
 }
@@ -675,7 +812,88 @@ pub fn run_job(job: FetchJob) -> Result<FetchOutcome, String> {
         FetchJob::ModrinthModpacks => run_modrinth(CatalogKind::Modpack),
         FetchJob::CurseForgeMods => run_curseforge(CatalogKind::Mod),
         FetchJob::CurseForgeModpacks => run_curseforge(CatalogKind::Modpack),
+        FetchJob::LoaderVersions => run_loader_versions(),
     }
+}
+
+fn run_loader_versions() -> Result<FetchOutcome, String> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    rt.block_on(async {
+        let client = client().map_err(|e| e.to_string())?;
+        let mut loaders = LoaderVersions::default();
+        let mut errors: Vec<String> = Vec::new();
+
+        match get_json(
+            &client,
+            "https://meta.fabricmc.net/v2/versions/loader",
+            &[],
+        )
+        .await
+        {
+            Ok(v) => {
+                let _ = write_json(FABRIC_LOADER_FILE, &v);
+                loaders.fabric = parse_loader_list(&v);
+            }
+            Err(e) => errors.push(format!("Fabric: {e}")),
+        }
+        match get_json(
+            &client,
+            "https://meta.quiltmc.org/v3/versions/loader",
+            &[],
+        )
+        .await
+        {
+            Ok(v) => {
+                let _ = write_json(QUILT_LOADER_FILE, &v);
+                loaders.quilt = parse_loader_list(&v);
+            }
+            Err(e) => errors.push(format!("Quilt: {e}")),
+        }
+        match get_json(
+            &client,
+            "https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/neoforge",
+            &[],
+        )
+        .await
+        {
+            Ok(v) => {
+                let _ = write_json(NEOFORGE_FILE, &v);
+                loaders.neoforge = parse_neoforge(&v);
+            }
+            Err(e) => errors.push(format!("NeoForge: {e}")),
+        }
+        // Forge publishes maven-metadata.xml, not JSON.
+        let forge_url =
+            "https://maven.minecraftforge.net/net/minecraftforge/forge/maven-metadata.xml";
+        match client
+            .get(forge_url)
+            .send()
+            .await
+            .and_then(|resp| resp.error_for_status())
+        {
+            Ok(resp) => match resp.text().await {
+                Ok(xml) => {
+                    if let Ok(path) = html_file(FORGE_METADATA_FILE) {
+                        let _ = std::fs::write(&path, &xml);
+                    }
+                    loaders.forge = parse_forge_metadata(&xml);
+                }
+                Err(e) => errors.push(format!("Forge: {e}")),
+            },
+            Err(e) => errors.push(format!("Forge: {e}")),
+        }
+
+        if loaders.is_empty() {
+            return Err(errors.join("; "));
+        }
+        if !errors.is_empty() {
+            tracing::warn!("Loader version fetch partial failure: {}", errors.join("; "));
+        }
+        Ok(FetchOutcome::LoaderVersions(loaders))
+    })
 }
 
 /// Start every catalog fetch on background threads. Results arrive on `tx`.
