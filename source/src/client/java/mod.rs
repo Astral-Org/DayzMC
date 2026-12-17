@@ -1091,7 +1091,7 @@ impl JavaClientView {
                             .flex_col()
                             .items_center()
                             .justify_center()
-                            .px(rem(32.0))
+                            .px(rem(24.0))
                             .child(hero)
                             .child(action_block),
                     )
@@ -1408,7 +1408,7 @@ impl JavaClientView {
             .child(icon);
 
         // Tags: up to 4 categories + loader (precomputed in the row VM).
-        let mut tags = div().flex().flex_row().flex_wrap().gap(px(6.0));
+        let mut tags = div().flex().flex_row().flex_wrap().gap(px(8.0));
         for cat in &row.tags {
             tags = tags.child(
                 div()
@@ -1441,7 +1441,7 @@ impl JavaClientView {
             .flex()
             .flex_row()
             .items_center()
-            .gap(rem(6.0))
+            .gap(rem(8.0))
             .min_w_0()
             .child(
                 m3_type(div(), TypeRole::TitleMedium)
@@ -1469,7 +1469,10 @@ impl JavaClientView {
             .flex()
             .flex_col()
             .items_end()
-            .gap(px(6.0))
+            .gap(px(8.0))
+            // m3/5: fixed width so Install buttons and stat rows align across
+            // all cards regardless of text width.
+            .w(px(120.0))
             .flex_shrink_0()
             .child(
                 // perf/2: short stable element ids instead of long format!
@@ -1496,7 +1499,7 @@ impl JavaClientView {
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(3.0))
+                            .gap(px(4.0))
                             .child(role_icon(
                                 "download",
                                 14.0,
@@ -1513,7 +1516,7 @@ impl JavaClientView {
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(3.0))
+                            .gap(px(4.0))
                             .child(role_icon(
                                 "favorite",
                                 14.0,
@@ -1531,7 +1534,7 @@ impl JavaClientView {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(3.0))
+                    .gap(px(4.0))
                     .child(role_icon(
                         "schedule",
                         14.0,
@@ -1577,11 +1580,11 @@ impl JavaClientView {
                                 .flex()
                                 .flex_row()
                                 .items_center()
-                                .gap(rem(6.0))
+                                .gap(rem(8.0))
                                 .child(
                                     div()
                                         .px(px(8.0))
-                                        .py(px(2.0))
+                                        .py(px(3.0))
                                         .rounded_full()
                                         .bg(color(source_role))
                                         .child(
@@ -1681,11 +1684,13 @@ impl JavaClientView {
                     }),
             );
 
+        // m3/5: the chips align to the headline block's end edge instead of
+        // floating at its vertical center.
         let header = div()
             .w_full()
             .flex()
             .flex_row()
-            .items_center()
+            .items_end()
             .justify_between()
             .gap(rem(12.0))
             .child(
@@ -1701,7 +1706,7 @@ impl JavaClientView {
                     .child(
                         m3_type(div(), TypeRole::BodyMedium)
                             .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                            .child("Browse projects fetched into launcher/html"),
+                            .child("Browse mods and modpacks from Modrinth & CurseForge"),
                     ),
             )
             .child(source_switch);
@@ -1783,6 +1788,7 @@ impl JavaClientView {
 
         let controls = div()
             .w_full()
+            .h(px(36.0))
             .flex()
             .flex_row()
             .items_center()
@@ -1803,13 +1809,22 @@ impl JavaClientView {
                     .flex_row()
                     .items_center()
                     .gap(rem(8.0))
-                    .when(loading, |el| {
-                        el.child(role_icon(
-                            "sync",
-                            16.0,
-                            ColorRole::ON_SURFACE_VARIANT,
-                        ))
-                    })
+                    // m3/5: reserved spinner slot so the count label never
+                    // shifts when loading starts/stops.
+                    .child(
+                        div()
+                            .size(px(16.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(loading, |el| {
+                                el.child(role_icon(
+                                    "sync",
+                                    16.0,
+                                    ColorRole::ON_SURFACE_VARIANT,
+                                ))
+                            }),
+                    )
                     .child(
                         m3_type(div(), TypeRole::LabelLarge)
                             .text_color(color(ColorRole::ON_SURFACE_VARIANT))
@@ -1864,9 +1879,13 @@ impl JavaClientView {
         });
 
         let mut content = div().flex_1().min_h_0().flex().flex_col();
-        if let Some(banner) = notice_banner {
-            content = content.child(banner);
-        }
+        // m3/5: fixed-height notice slot so the banner never pushes the list
+        // down when it appears or is dismissed.
+        let notice_slot = match notice_banner {
+            Some(banner) => div().w_full().h(px(40.0)).flex().items_center().child(banner),
+            None => div().w_full().h(px(40.0)),
+        };
+        content = content.child(notice_slot);
         content = content.child(self.render_discover_list(
             now_ms,
             items,
@@ -1889,8 +1908,8 @@ impl JavaClientView {
                     .size_full()
                     .flex()
                     .flex_col()
-                    .px(rem(28.0))
-                    .pt(rem(22.0))
+                    .px(rem(24.0))
+                    .pt(rem(20.0))
                     .gap(rem(12.0))
                     .child(
                         div()
@@ -1916,7 +1935,7 @@ impl JavaClientView {
             .items_center()
             .justify_center()
             .bg(color(ColorRole::SURFACE))
-            .px(rem(32.0))
+            .px(rem(24.0))
             .child(
                 div()
                     .opacity(p)

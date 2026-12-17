@@ -255,7 +255,7 @@ fn status_line(status: Option<String>, is_error: bool) -> Option<Div> {
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(rem(6.0))
+                .gap(rem(8.0))
                 .child(role_icon(icon_name, 16.0, role))
                 .child(msg),
             TypeRole::BodySmall,
@@ -1190,11 +1190,11 @@ impl JavaClientView {
                                                     .truncate()
                                                     .child(item.title.clone()),
                                             )
-                                            .child(
-                                                div()
-                                                    .px(px(6.0))
-                                                    .py(px(1.0))
-                                                    .rounded_full()
+                                                .child(
+                                                    div()
+                                                        .px(px(8.0))
+                                                        .py(px(3.0))
+                                                        .rounded_full()
                                                     .bg(color(match item.source {
                                                         CatalogSource::Modrinth => {
                                                             ColorRole::SECONDARY_CONTAINER
@@ -1369,7 +1369,7 @@ impl JavaClientView {
             .flex()
             .flex_row()
             .flex_wrap()
-            .gap(rem(6.0))
+            .gap(rem(8.0))
             .child(
                 material_button("java-custom-upload", ButtonVariant::Outlined)
                     .button_size(ButtonSize::Small)
@@ -1421,7 +1421,8 @@ impl JavaClientView {
             );
         }
 
-        // Version dropdown field: clicking toggles a searchable anchored panel.
+        // m3/5: proper outlined-select anatomy — value left-aligned taking the
+        // full width, chevron trailing with a fixed gap.
         let version_button = material_button("java-version-button", ButtonVariant::Outlined)
             .w_full()
             .button_size(ButtonSize::Medium)
@@ -1431,10 +1432,9 @@ impl JavaClientView {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .justify_between()
                     .gap(rem(12.0))
                     .child(
-                        m3_type(div(), TypeRole::BodyLarge)
+                        m3_type(div().flex_1(), TypeRole::BodyLarge)
                             .text_color(color(ColorRole::ON_SURFACE))
                             .child(version.clone()),
                     )
@@ -1447,7 +1447,7 @@ impl JavaClientView {
         let mut version_field = div()
             .flex()
             .flex_col()
-            .gap(rem(6.0))
+            .gap(rem(8.0))
             .child(field_label("Game version"))
             .child(version_button);
 
@@ -1539,7 +1539,8 @@ impl JavaClientView {
                 .rounded(px(18.0))
                 .w_full()
                 .p(rem(12.0))
-                .mt(px((1.0 - panel_p) * 6.0))
+                // m3/5: no margin animation — it shifted every sibling field
+                // while the panel opened. Opacity fade only.
                 .opacity((0.2 + 0.8 * panel_p).clamp(0.0, 1.0))
                 .child(
                     div()
@@ -1635,14 +1636,14 @@ impl JavaClientView {
             div()
                 .flex()
                 .flex_col()
-                .gap(rem(6.0))
+                .gap(rem(8.0))
                 .child(field_label("Game version type"))
                 .child(flags_row)
         } else {
             div()
                 .flex()
                 .flex_col()
-                .gap(rem(6.0))
+                .gap(rem(8.0))
                 .child(field_label("Loader version"))
                 .child(channel_row)
         };
@@ -1662,7 +1663,9 @@ impl JavaClientView {
                 div()
                     .flex()
                     .flex_row()
-                    .items_start()
+                    // m3/5: centre the preview against the field column instead
+                    // of top-aligning an 80px icon with short text.
+                    .items_center()
                     .gap(rem(14.0))
                     .child(div().flex_shrink_0().child(preview))
                     .child(
@@ -1686,13 +1689,22 @@ impl JavaClientView {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(rem(6.0))
+                    .gap(rem(8.0))
                     .child(field_label("Loader"))
                     .child(loader_row),
             )
             .child(version_field)
             .child(loader_version_section)
-            .when_some(status, |el, s| el.child(s))
+            // m3/5: fixed-height status slot so appearing status text does not
+            // shift the fields above it.
+            .child(
+                div()
+                    .min_h(rem(20.0))
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .when_some(status, |el, s| el.child(s)),
+            )
             .into_any_element()
     }
 
@@ -1724,7 +1736,7 @@ impl JavaClientView {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(rem(6.0))
+                    .gap(rem(8.0))
                     .child(render_icon_preview(
                         bg_idx,
                         symbol_idx,
@@ -1789,8 +1801,8 @@ impl JavaClientView {
                 MaterialCard::new(format!("java-editor-bg-{i}"), CardVariant::Filled)
                     .selected(selected)
                     .rounded(px(14.0))
-                    .w(px(42.0))
-                    .h(px(42.0))
+                    .w(px(44.0))
+                    .h(px(44.0))
                     .p(px(3.0))
                     .accessibility_label(format!("Background color {}", i + 1))
                     .on_click(move |_, _, cx| {
@@ -1867,8 +1879,8 @@ impl JavaClientView {
             .flex_row()
             .gap(rem(18.0))
             .px(rem(24.0))
-            .pt(rem(2.0))
-            .pb(rem(4.0))
+            .pt(rem(8.0))
+            .pb(rem(8.0))
             .child(
                 div()
                     .w(px(160.0))
@@ -1890,7 +1902,7 @@ impl JavaClientView {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(rem(6.0))
+                            .gap(rem(8.0))
                             .child(
                                 m3_type(div(), TypeRole::TitleSmall)
                                     .text_color(color(ColorRole::ON_SURFACE))
@@ -1903,7 +1915,7 @@ impl JavaClientView {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(rem(6.0))
+                            .gap(rem(8.0))
                             .child(
                                 m3_type(div(), TypeRole::TitleSmall)
                                     .text_color(color(ColorRole::ON_SURFACE))
@@ -1915,7 +1927,7 @@ impl JavaClientView {
 
         let view_dialog = view.clone();
         MaterialDialog::new("java-icon-editor-dialog")
-            .size(DialogSize::Small)
+            .size(DialogSize::Medium)
             .width(560.0)
             .headline("Icon editor")
             .close_button("Close")
@@ -1980,9 +1992,8 @@ impl JavaClientView {
                                 .flex_row()
                                 .items_center()
                                 .gap(rem(8.0))
-                                .pl(rem(12.0))
-                                .pr(rem(4.0))
-                                .py(rem(4.0))
+                                .px(rem(12.0))
+                                .py(rem(8.0))
                                 .child(role_icon("folder", 20.0, ColorRole::PRIMARY))
                                 .child(
                                     div()
@@ -2068,15 +2079,23 @@ impl JavaClientView {
             );
         }
 
-        if let Some(status) =
-            status_line(self.dialogs.status.clone(), self.dialogs.status_error)
-        {
-            body = body.child(status);
-        }
+        // m3/5: fixed-height status slot so the import status never shifts the
+        // rows above it.
+        body = body.child(
+            div()
+                .min_h(rem(20.0))
+                .flex()
+                .flex_col()
+                .justify_center()
+                .when_some(
+                    status_line(self.dialogs.status.clone(), self.dialogs.status_error),
+                    |el, s| el.child(s),
+                ),
+        );
 
         let view_dialog = view;
         MaterialDialog::new("java-import-dialog")
-            .size(DialogSize::Small)
+            .size(DialogSize::Medium)
             .width(560.0)
             .headline("Import instance")
             .close_button("Close")
