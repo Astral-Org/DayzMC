@@ -1,14 +1,18 @@
 [workspace]
 resolver = "2"
 members = ["."]
+# The Horizon engine tree is its own cargo workspace, and the android
+# libraries under src/android (the mobile-java crate) build on their own —
+# neither belongs to the launcher's workspace.
+exclude = ["Horizon", "src/android"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.80"
 license = "GPL-3.0-or-later"
-authors = ["Your Name <you@example.com>"]
-repository = "https://github.com/YOUR_ORG/dayz-horizon-m3"
+authors = ["xREJENx"]
+repository = "https://github.com/Astral-Org/DayzMC"
 
 
 [workspace.dependencies]

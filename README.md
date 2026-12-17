@@ -57,8 +57,7 @@ artifacts.** You run the builds yourself.
 git clone https://github.com/Astral-Org/DayzMC.git
 cd DayzMC
 
-# 2. Build and run the desktop launcher
-cd source
+# 2. Build and run the desktop launcher (from the repository root)
 cargo run --release
 ```
 
@@ -89,7 +88,7 @@ DayzMC/
 ├── Horizon/    The Horizon engine — the Rust reimplementation of Minecraft: Java Edition
 ├── dplan/      Implementation plan records
 ├── engine/     Java-on-mobile engine research (Minecraft: Java Edition on Android)
-├── source/     The desktop launcher — the Java UI
+├── src/        The desktop launcher — the Java UI
 ├── LICENSE
 └── README.md
 ```

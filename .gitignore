@@ -1,5 +1,9 @@
 # Rust build output
-/source/target/
+/target/
+/Horizon/source/target/
+
+# Build script output (build.sh / build.bat / build.ps1)
+/Build/
 
 # Python helper artifacts (local tooling only — never shipped)
 *.py
