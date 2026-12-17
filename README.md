@@ -50,7 +50,44 @@ artifacts.** You run the builds yourself.
 * **Java Development Kit (JDK)** 17 or 21 (for running modern Minecraft versions)
 * **Git**
 
-### Build the launcher
+### Build — the easy way
+
+Pick your targets with one of the build scripts (they all share the same
+picker):
+
+```
+Build for (0 Windows, 1 Linux, 2 MacOS, 3 Android)
+> 0 1 3
+```
+
+Separate numbers with spaces — e.g. `0 1 3` builds Windows + Linux + Android
+and skips 2 (macOS). On desktop targets the script also asks whether to build
+the Horizon engine (the Rust mode).
+
+| Script | Host |
+| :--- | :--- |
+| `./build.sh`    | Linux / macOS / WSL (bash) |
+| `build.bat`     | Windows (wraps `build.ps1`) |
+| `./build.ps1`   | any host with PowerShell |
+
+Outputs land in `Build/` (outside `src/`):
+
+```
+Build/
+├── windows/bin/dayzmc.exe
+├── linux/bin/dayzmc            # the binary
+├── linux/bin/DayzMC-<arch>.AppImage
+├── macos/bin/dayzmc
+└── android/aarch64/apk/*.apk   # the Horizon engine APK
+```
+
+Non-interactive (same picker, pre-answered):
+
+```bash
+DAYZMC_TARGETS="0 1 3" DAYZMC_ENGINE=1 ./build.sh
+```
+
+### Build — by hand
 
 ```bash
 # 1. Clone the repository
@@ -75,20 +112,43 @@ cd Horizon
 
 The launcher picks a built client up automatically — launch it from the
 **Horizon engine** card on the launcher's Home page, or via Engine Select →
-*Choose Rust*.
+*Choose Rust*. (`build.sh` / `build.ps1` can build the engine for you when
+you answer **y** to the engine question.)
+
+### Build the Android APK
+
+The APK is the Horizon engine packaged through the repo's android library
+at `src/android/lib/apk/` — see [`src/android/README.md`](src/android/README.md):
+
+```bash
+Horizon/ci/build-apk.sh fast        # Linux (or run ./build.sh and pick 3)
+pwsh -File src/android/lib/apk/Build-Apk.ps1 -Profile fast   # Windows
+```
 
 ---
 
 ## Repository layout
 
-```
+```none
 DayzMC/
-├── assets/     Banner and README images
-├── Docs/       Internal reference docs (logging, data folder, startup flow)
-├── Horizon/    The Horizon engine — the Rust reimplementation of Minecraft: Java Edition
-├── dplan/      Implementation plan records
-├── engine/     Java-on-mobile engine research (Minecraft: Java Edition on Android)
-├── src/        The desktop launcher — the Java UI
+├── build.sh / build.bat / build.ps1   # interactive target picker (0-3)
+├── Cargo.toml / Cargo.lock            # the desktop launcher crate
+├── src/
+│   ├── main.rs / app.rs               # entry + application shell
+│   ├── launcher/                      # logic parts (auth, versions, config, …)
+│   ├── ui/                            # window shell (root view)
+│   ├── lib/                           # shared components, each in its own folder
+│   │   ├── loginscreen/  modeselect/  javaclient/  javasidemenu/
+│   │   ├── m3pill/  splitpill/  assets/
+│   │   └── …
+│   └── android/lib/                   # ALL android libraries for the APK build
+│       ├── apk/                       # manifest, java bridge, res, packaging scripts
+│       └── mobile-java/                # dayzmc-mobile-java (JVM-on-Android crate)
+├── Build/                             # build-script output (gitignored)
+├── Horizon/                           # the Horizon engine — Rust Minecraft
+├── Docs/                              # internal reference docs
+├── dplan/                             # implementation plan records
+├── assets/                            # banner and README images
 ├── LICENSE
 └── README.md
 ```
