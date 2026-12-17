@@ -151,6 +151,10 @@ pub(super) struct JavaDialogs {
     pub pending_import_path: Option<PathBuf>,
     pub status: Option<String>,
     pub status_error: bool,
+    /// perf/4: busy flags while instance creation/import runs on the
+    /// background executor.
+    pub creating: bool,
+    pub importing: bool,
 }
 
 impl JavaDialogs {
@@ -196,6 +200,8 @@ impl JavaDialogs {
             pending_import_path: None,
             status: None,
             status_error: false,
+            creating: false,
+            importing: false,
         }
     }
 
@@ -505,7 +511,7 @@ impl JavaClientView {
             if let Ok(Ok(Some(paths))) = receiver.await {
                 if let Some(path) = paths.into_iter().next() {
                     let _ = this.update(cx, |view, cx| {
-                        view.create_instance_from_modpack(path);
+                        view.create_instance_from_modpack(path, cx);
                         cx.notify();
                     });
                 }
@@ -582,7 +588,10 @@ impl JavaClientView {
         cx.notify();
     }
 
-    fn create_instance_from_modpack(&mut self, path: PathBuf) {
+    fn create_instance_from_modpack(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.dialogs.creating {
+            return;
+        }
         let name = path
             .file_stem()
             .and_then(|s| s.to_str())
@@ -599,22 +608,39 @@ impl JavaClientView {
             cfg.game_version = FALLBACK_GAME_VERSIONS[0].into();
         }
         cfg.modpack_file = Some(path.to_string_lossy().to_string());
-        match instances::create_java_instance(&cfg) {
-            Ok(dir) => {
-                tracing::info!("Created modpack instance at {}", dir.display());
-                self.dialogs.create_open = false;
-                self.dialogs.status = Some(format!("Installed modpack: {name}"));
-                self.dialogs.status_error = false;
-            }
-            Err(e) => {
-                tracing::error!("Failed to create modpack instance: {e}");
-                self.dialogs.status = Some(format!("Could not install modpack: {e}"));
-                self.dialogs.status_error = true;
-            }
-        }
+        // perf/4: create on the background executor; keep the UI responsive.
+        self.dialogs.creating = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { instances::create_java_instance(&cfg) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.dialogs.creating = false;
+                match result {
+                    Ok(dir) => {
+                        tracing::info!("Created modpack instance at {}", dir.display());
+                        this.dialogs.create_open = false;
+                        this.dialogs.status = Some(format!("Installed modpack: {name}"));
+                        this.dialogs.status_error = false;
+                    }
+                    Err(e) => {
+                        tracing::error!("Failed to create modpack instance: {e}");
+                        this.dialogs.status = Some(format!("Could not install modpack: {e}"));
+                        this.dialogs.status_error = true;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn submit_custom_instance(&mut self, cx: &mut Context<Self>) {
+        if self.dialogs.creating {
+            return;
+        }
         let loader = self.dialogs.loader;
         let version = if self.dialogs.game_version.trim().is_empty() {
             self.catalog
@@ -655,20 +681,34 @@ impl JavaClientView {
             .icon_image
             .as_ref()
             .map(|p| p.to_string_lossy().to_string());
-        match instances::create_java_instance(&cfg) {
-            Ok(dir) => {
-                tracing::info!("Created instance '{}' at {}", name, dir.display());
-                self.dialogs.status = Some(format!("Created instance: {name}"));
-                self.dialogs.status_error = false;
-                self.close_create_dialog(cx);
-            }
-            Err(e) => {
-                tracing::error!("Failed to create instance: {e}");
-                self.dialogs.status = Some(format!("Could not create instance: {e}"));
-                self.dialogs.status_error = true;
-            }
-        }
+        // perf/4: create on the background executor; show busy state instead
+        // of freezing the frame.
+        self.dialogs.creating = true;
         cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { instances::create_java_instance(&cfg) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.dialogs.creating = false;
+                match result {
+                    Ok(dir) => {
+                        tracing::info!("Created instance '{}' at {}", name, dir.display());
+                        this.dialogs.status = Some(format!("Created instance: {name}"));
+                        this.dialogs.status_error = false;
+                        this.close_create_dialog(cx);
+                    }
+                    Err(e) => {
+                        tracing::error!("Failed to create instance: {e}");
+                        this.dialogs.status = Some(format!("Could not create instance: {e}"));
+                        this.dialogs.status_error = true;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn ensure_version_choices(&mut self) {
@@ -858,6 +898,9 @@ impl JavaClientView {
     }
 
     fn submit_import(&mut self, cx: &mut Context<Self>) {
+        if self.dialogs.importing {
+            return;
+        }
         if self.dialogs.import_paths.is_empty() {
             self.dialogs.status = Some("Add a launcher path first.".into());
             self.dialogs.status_error = true;
@@ -865,21 +908,36 @@ impl JavaClientView {
             return;
         }
         let paths = self.dialogs.import_paths.clone();
-        match instances::import_launcher_paths(&paths) {
-            Ok(imported) => {
-                tracing::info!("Imported {} instance(s)", imported.len());
-                self.dialogs.import_paths.clear();
-                self.dialogs.status = Some(format!("Imported {} instance(s).", imported.len()));
-                self.dialogs.status_error = false;
-                self.close_import_dialog(cx);
-            }
-            Err(e) => {
-                tracing::error!("Import failed: {e}");
-                self.dialogs.status = Some(format!("Import failed: {e}"));
-                self.dialogs.status_error = true;
+        // perf/4: the import scans directories on disk; run it on the
+        // background executor and batch the status update at the end.
+        self.dialogs.importing = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { instances::import_launcher_paths(&paths) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.dialogs.importing = false;
+                match result {
+                    Ok(imported) => {
+                        tracing::info!("Imported {} instance(s)", imported.len());
+                        this.dialogs.import_paths.clear();
+                        this.dialogs.status =
+                            Some(format!("Imported {} instance(s).", imported.len()));
+                        this.dialogs.status_error = false;
+                        this.close_import_dialog(cx);
+                    }
+                    Err(e) => {
+                        tracing::error!("Import failed: {e}");
+                        this.dialogs.status = Some(format!("Import failed: {e}"));
+                        this.dialogs.status_error = true;
+                    }
+                }
                 cx.notify();
-            }
-        }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn tick_dialogs(&mut self, now_ms: f64) -> bool {
@@ -926,7 +984,11 @@ impl JavaClientView {
                 .action(
                     material_button("java-custom-create", ButtonVariant::Filled)
                         .icon(button_icon("add"))
-                        .child("Create instance")
+                        .child(if self.dialogs.creating {
+                            "Creating…"
+                        } else {
+                            "Create instance"
+                        })
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.submit_custom_instance(cx);
                         })),
@@ -2037,7 +2099,11 @@ impl JavaClientView {
             .action(
                 material_button("java-import-submit", ButtonVariant::Filled)
                     .icon(button_icon("download"))
-                    .child("Import")
+                    .child(if self.dialogs.importing {
+                        "Importing…"
+                    } else {
+                        "Import"
+                    })
                     .on_click(cx.listener(|this, _, _, cx| this.submit_import(cx))),
             )
             .on_dismiss(move |_window, cx| {

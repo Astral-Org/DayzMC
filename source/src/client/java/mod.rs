@@ -296,6 +296,9 @@ pub struct JavaClientView {
     loading_cf_modpacks: bool,
     fetch_errors: Vec<String>,
     notice: Option<(String, bool)>,
+    /// perf/4: busy flag while a catalog install runs on the background
+    /// executor.
+    installing: bool,
 
     // Content entrance stagger.
     content_anim_start_ms: f64,
@@ -405,6 +408,7 @@ impl JavaClientView {
             loading_cf_modpacks: false,
             fetch_errors: Vec::new(),
             notice: None,
+            installing: false,
             content_anim_start_ms: now,
             dialogs,
             skin_state: SkinState::new(now),
@@ -860,6 +864,9 @@ impl JavaClientView {
     }
 
     fn install_catalog_project(&mut self, item: &CatalogItem, cx: &mut Context<Self>) {
+        if self.installing {
+            return;
+        }
         let version = item
             .versions
             .last()
@@ -887,17 +894,35 @@ impl JavaClientView {
             CatalogKind::Mod => "extension".into(),
         });
         cfg.icon_bg = Some("#6750A4".into());
-        match instances::create_java_instance(&cfg) {
-            Ok(dir) => {
-                tracing::info!("Installed {} at {}", item.title, dir.display());
-                self.notice = Some((format!("Installed {} • {} {}", item.title, loader, version), false));
-            }
-            Err(e) => {
-                tracing::error!("Failed to install {}: {e}", item.title);
-                self.notice = Some((format!("Could not install {}: {e}", item.title), true));
-            }
-        }
+        // perf/4: install writes to disk; run it on the background executor
+        // and report through the notice banner when it lands.
+        self.installing = true;
+        let title = item.title.clone();
+        let loader_label = loader;
+        self.notice = Some((format!("Installing {title}…"), false));
         cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { instances::create_java_instance(&cfg) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.installing = false;
+                match result {
+                    Ok(dir) => {
+                        tracing::info!("Installed {} at {}", title, dir.display());
+                        this.notice =
+                            Some((format!("Installed {} • {} {}", title, loader_label, version), false));
+                    }
+                    Err(e) => {
+                        tracing::error!("Failed to install {}: {e}", title);
+                        this.notice = Some((format!("Could not install {}: {e}", title), true));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn render_home(&mut self, now_ms: f64, cx: &mut Context<Self>) -> AnyElement {
