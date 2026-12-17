@@ -7,11 +7,13 @@
 use gpui_kit::*;
 use gpui_kit_material::prelude::{material_button, ButtonVariant};
 
+#[allow(dead_code)]
 pub fn rgba_hex(hex: u32, alpha: f32) -> Rgba {
     let a = (alpha.clamp(0.0, 1.0) * 255.0) as u32;
     rgba((hex << 8) | a)
 }
 
+#[allow(dead_code)]
 pub fn split_pill<T: 'static>(
     id_drop: &'static str,
     id_main: &'static str,

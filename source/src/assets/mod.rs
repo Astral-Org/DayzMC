@@ -156,6 +156,7 @@ pub fn engine_icon(engine: Engine, icon_size: f32) -> AnyElement {
 
 /// Returns `Some("assets/<size>/submenu/<name>.png")` for the best
 /// embedded submenu icon.
+#[allow(dead_code)] // kept: submenu PNG assets stay available for the rail
 pub fn submenu_icon_uri(name: &str, window_width: f32, scale: f32) -> Option<String> {
     let preferred = pick_size(window_width, scale);
     let cascade = match preferred {
@@ -175,6 +176,7 @@ pub fn submenu_icon_uri(name: &str, window_width: f32, scale: f32) -> Option<Str
 
 /// Image element for a submenu icon (`play`, `compass`, `shirt`, `image`,
 /// `server`, `plus`). Falls back to a small tonal dot when missing.
+#[allow(dead_code)] // kept: submenu PNG assets stay available for the rail
 pub fn submenu_icon(name: &str, icon_size: f32) -> AnyElement {
     if let Some(path) = submenu_icon_uri(name, 1280.0, 1.0) {
         img(SharedString::from(path))

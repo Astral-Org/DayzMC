@@ -30,6 +30,7 @@ pub const NEOFORGE_FILE: &str = "neoforge_versions.json";
 pub const FORGE_METADATA_FILE: &str = "forge_metadata.json";
 
 #[derive(Clone, Debug)]
+#[allow(dead_code)] // url/release_time are part of the manifest model
 pub struct MinecraftVersion {
     pub id: String,
     pub kind: String,
@@ -74,6 +75,7 @@ impl CatalogKind {
 }
 
 #[derive(Clone, Debug)]
+#[allow(dead_code)] // url is part of the project model
 pub struct CatalogItem {
     pub id: String,
     pub source: CatalogSource,

@@ -31,6 +31,7 @@ impl M3PillState {
 }
 
 #[derive(Clone, Copy, Debug)]
+#[allow(dead_code)] // Outlined/Tonal kept for future screens
 pub enum M3PillVariant {
     Filled { bg: u32, fg: u32 },
     Outlined { bg: u32, border: u32, fg: u32 },

@@ -2803,10 +2803,8 @@ impl JavaClientView {
                             .rounded(px(12.0))
                             .selected(selected)
                             .w_full()
-                            .min_h(px(46.0))
+                            .h(px(50.0))
                             .px(rem(14.0))
-                            .py(px(6.0))
-                            .mb(px(6.0))
                             .accessibility_label(ver.clone())
                             .on_click(move |_, window, cx| {
                                 let ver = ver.clone();
@@ -2850,6 +2848,11 @@ impl JavaClientView {
                                     ),
                             )
                             .into_any_element()
+                        })
+                        .map(|card| {
+                            // uniform_list rows have no gap support: fixed
+                            // height = row 50 + 6px gap.
+                            div().h(px(56.0)).child(card).into_any_element()
                         })
                         .collect()
                 },

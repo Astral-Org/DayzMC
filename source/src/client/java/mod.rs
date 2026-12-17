@@ -133,22 +133,6 @@ pub(super) fn relative_time(iso: &str) -> String {
     }
 }
 
-enum ContentPhase {
-    Before,
-    Active,
-    After,
-}
-
-fn content_phase(now_ms: f64, start_ms: f64, end_ms: f64) -> ContentPhase {
-    if now_ms < start_ms {
-        ContentPhase::Before
-    } else if now_ms > end_ms {
-        ContentPhase::After
-    } else {
-        ContentPhase::Active
-    }
-}
-
 // ─── Expressive spatial spring (for one-off page entrances) ─────────────────
 
 const SPATIAL_STIFF: f32 = 380.0;
@@ -312,6 +296,9 @@ pub struct JavaClientView {
     pending_icons: HashSet<String>,
     failed_icons: HashSet<String>,
     icon_queue: Arc<(Mutex<VecDeque<String>>, Condvar)>,
+    /// Set on drop so the icon worker threads exit instead of blocking on
+    /// the queue condvar forever (SUPER CHECK: thread leak).
+    icon_shutdown: Arc<std::sync::atomic::AtomicBool>,
     catalog: CatalogCache,
     fetch_started: bool,
     loading_minecraft: bool,
@@ -584,18 +571,33 @@ impl JavaClientView {
 
         let icon_queue: Arc<(Mutex<VecDeque<String>>, Condvar)> =
             Arc::new((Mutex::new(VecDeque::<String>::new()), Condvar::new()));
+        let icon_shutdown: Arc<std::sync::atomic::AtomicBool> = Default::default();
         let (icon_res_tx, icon_res_rx) =
             mpsc::channel::<(String, Result<PathBuf, String>)>();
         let icon_res_rx = Arc::new(Mutex::new(icon_res_rx));
         for _ in 0..3 {
             let q = icon_queue.clone();
             let tx = icon_res_tx.clone();
+            let shutdown = icon_shutdown.clone();
             std::thread::spawn(move || loop {
                 let url = {
                     let (lock, cvar) = &*q;
                     let mut guard = lock.lock().unwrap();
                     while guard.is_empty() {
-                        guard = cvar.wait(guard).unwrap();
+                        if shutdown.load(std::sync::atomic::Ordering::Acquire) {
+                            return;
+                        }
+                        // Wait, but wake periodically to re-check the flag.
+                        let (g, _timeout) = cvar
+                            .wait_timeout(
+                                guard,
+                                std::time::Duration::from_millis(500),
+                            )
+                            .unwrap();
+                        guard = g;
+                    }
+                    if shutdown.load(std::sync::atomic::Ordering::Acquire) {
+                        return;
                     }
                     guard.pop_front().unwrap()
                 };
@@ -667,6 +669,7 @@ impl JavaClientView {
             pending_icons: HashSet::new(),
             failed_icons: HashSet::new(),
             icon_queue,
+            icon_shutdown,
             catalog,
             fetch_started: false,
             loading_minecraft: false,
@@ -1023,6 +1026,11 @@ impl JavaClientView {
     }
 
     fn icon_path_for(&mut self, url: &str) -> Option<PathBuf> {
+        // SUPER CHECK (memory): bound the in-memory cache; entries re-resolve
+        // from the on-disk icon cache on the next lookup.
+        if self.icon_cache.len() > 512 {
+            self.icon_cache.clear();
+        }
         if let Some(path) = self.icon_cache.get(url) {
             return Some(path.clone());
         }
@@ -1813,15 +1821,6 @@ impl JavaClientView {
             .into_any_element()
     }
 
-    fn discover_loading_flag_set(&mut self, source: CatalogSource, kind: CatalogKind, loading: bool) {
-        match (source, kind) {
-            (CatalogSource::Modrinth, CatalogKind::Modpack) => self.loading_mr_modpacks = loading,
-            (CatalogSource::Modrinth, CatalogKind::Mod) => self.loading_mr_mods = loading,
-            (CatalogSource::CurseForge, CatalogKind::Modpack) => self.loading_cf_modpacks = loading,
-            (CatalogSource::CurseForge, CatalogKind::Mod) => self.loading_cf_mods = loading,
-        }
-    }
-
     fn render_discover_list(
         &mut self,
         now_ms: f64,
@@ -2071,6 +2070,9 @@ impl JavaClientView {
                             let opacity = raw_p.clamp(0.0, 1.0);
                             div()
                                 .opacity(opacity)
+                                // uniform_list rows have no gap support:
+                                // fixed height = card 150 + 10px gap.
+                                .h(px(160.0))
                                 .child(catalog_card(&row, index, view.clone()))
                                 .into_any_element()
                         })
@@ -2582,5 +2584,18 @@ impl Render for JavaClientView {
             .child(icon_editor_dialog)
             .child(account_dialog)
             .child(version_picker)
+    }
+}
+
+impl Drop for JavaClientView {
+    fn drop(&mut self) {
+        // SUPER CHECK (thread leak): the icon workers block on the queue
+        // condvar; wake them so they observe the shutdown flag and exit.
+        self.icon_shutdown
+            .store(true, std::sync::atomic::Ordering::Release);
+        if let Ok(guard) = self.icon_queue.0.lock() {
+            drop(guard);
+        }
+        self.icon_queue.1.notify_all();
     }
 }

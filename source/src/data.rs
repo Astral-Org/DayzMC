@@ -268,14 +268,6 @@ impl StoredSessionFile {
     }
 }
 
-/// True if `stored_session.json` has a non-empty loggedin Username.
-pub fn has_active_session() -> bool {
-    StoredSessionFile::load_or_init()
-        .ok()
-        .and_then(|f| f.active_username())
-        .is_some()
-}
-
 /// Signed-in username from `stored_session.json`, if any.
 pub fn active_username() -> Option<String> {
     StoredSessionFile::load_or_init()
