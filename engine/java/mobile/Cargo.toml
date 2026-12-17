@@ -1,0 +1,16 @@
+[package]
+name = "dayzmc-mobile-java"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license = "GPL-3.0-or-later"
+description = "DayzMC mobile Java engine: run the JVM (Minecraft: Java Edition) on Android"
+publish = false
+
+# Intentionally zero-dependency at P0: the crate models the engine pipeline
+# (catalog, provisioning, runtime spec, JNI bridge, input, renderers) so it
+# compiles everywhere — desktop CI and the Android NDK build — before the
+# `jni`/`reqwest` dependences arrive with P1/P2.
+
+[lib]
+path = "src/lib.rs"
