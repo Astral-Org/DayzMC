@@ -14,6 +14,7 @@ use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
+use std::sync::Once;
 use std::time::Duration;
 
 use crate::launcher::config;
@@ -441,13 +442,20 @@ fn client() -> Result<reqwest::Client> {
         .context("building HTTP client")
 }
 
+/// perf/3: the icons directory is created once per process instead of on
+/// every `icon_cache_path` call (which used to mean a mkdir syscall per icon
+/// lookup during the first Discover paint).
+static ICONS_DIR_INIT: Once = Once::new();
+
 /// Deterministic cache path for a remote project icon URL.
 pub fn icon_cache_path(url: &str) -> Result<PathBuf> {
     let mut hasher = DefaultHasher::new();
     url.hash(&mut hasher);
     let hash = hasher.finish();
     let dir = config::icons_cache_dir()?;
-    std::fs::create_dir_all(&dir)?;
+    ICONS_DIR_INIT.call_once(|| {
+        let _ = std::fs::create_dir_all(&dir);
+    });
     let ext = url
         .split('?')
         .next()
@@ -465,14 +473,10 @@ pub fn icon_cache_path(url: &str) -> Result<PathBuf> {
 /// Return the cached icon path if the file already exists and is non-empty.
 pub fn cached_icon_path_if_exists(url: &str) -> Option<PathBuf> {
     let path = icon_cache_path(url).ok()?;
-    if path.is_file()
-        && std::fs::metadata(&path)
-            .map(|m| m.len() > 0)
-            .unwrap_or(false)
-    {
-        Some(path)
-    } else {
-        None
+    // perf/3: single stat instead of is_file() + metadata().
+    match std::fs::metadata(&path) {
+        Ok(m) if m.is_file() && m.len() > 0 => Some(path),
+        _ => None,
     }
 }
 
