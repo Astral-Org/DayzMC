@@ -1,5 +1,6 @@
 # Builds the DayzMC Android port APK.
-# Triggers on changes under Android/DayzMC/ or this workflow file.
+# Manual only (workflow_dispatch): auto-building on every push wasted org CI
+# minutes, so the APK is now built on demand.
 #
 # Ported from Astral-Ports `.github/workflows/android-build.yml` when the
 # Android ports were merged into this repository (Astral-Ports used the
@@ -9,15 +10,6 @@
 name: android-build
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "Android/DayzMC/**"
-      - ".github/workflows/android-build.yml"
-  pull_request:
-    paths:
-      - "Android/DayzMC/**"
-      - ".github/workflows/android-build.yml"
   workflow_dispatch:
 
 jobs:

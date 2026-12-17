@@ -13,15 +13,6 @@
 name: horizon-android-build
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "Android/Horizon/**"
-      - ".github/workflows/horizon-android-build.yml"
-  pull_request:
-    paths:
-      - "Android/Horizon/**"
-      - ".github/workflows/horizon-android-build.yml"
   workflow_dispatch:
 
 jobs:
