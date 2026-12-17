@@ -11,7 +11,9 @@ use std::time::Duration;
 
 use crate::assets::{engine_icon, Engine};
 use crate::data;
-use crate::ui::components::m3_pill::{m3_pill, rgba_hex as m3_rgba_hex, M3PillState, M3PillVariant};
+use crate::ui::components::m3_pill::{
+    m3_pill, rgba_hex as m3_rgba_hex, M3PillState, M3PillVariant,
+};
 use crate::ui::root::RootView;
 
 fn rgba_hex(hex: u32, alpha: f32) -> Rgba {
@@ -73,26 +75,23 @@ fn morph_shape(
     ink: Rgba,
 ) -> impl IntoElement {
     let t = progress.clamp(0.0, 1.0);
-    div()
-        .w(px(size))
-        .h(px(size))
-        .child(
-            canvas(
-                |_, _, _| {},
-                move |bounds, _, window, _| {
-                    let side = f32::from(bounds.size.width.min(bounds.size.height));
-                    let center = bounds.center();
-                    let frame = ShapeFrame {
-                        rotation_degrees: rotation,
-                        ..ShapeFrame::morph(from, to, t)
-                    };
-                    if let Some(path) = frame.path(center, side) {
-                        window.paint_path(path, ink);
-                    }
-                },
-            )
-            .size_full(),
+    div().w(px(size)).h(px(size)).child(
+        canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                let side = f32::from(bounds.size.width.min(bounds.size.height));
+                let center = bounds.center();
+                let frame = ShapeFrame {
+                    rotation_degrees: rotation,
+                    ..ShapeFrame::morph(from, to, t)
+                };
+                if let Some(path) = frame.path(center, side) {
+                    window.paint_path(path, ink);
+                }
+            },
         )
+        .size_full(),
+    )
 }
 
 pub struct ModeSelectView {
@@ -105,6 +104,10 @@ pub struct ModeSelectView {
     mouse_idle_secs: f32,
     rust_btn_pill: M3PillState,
     java_btn_pill: M3PillState,
+    /// The desktop Horizon client detected at construction, if one is built.
+    horizon_client: Option<std::path::PathBuf>,
+    /// Status message for the Rust card after a click: (message, is_error).
+    rust_note: Option<(String, bool)>,
     start_time: std::time::Instant,
     last_frame_time: std::time::Instant,
 }
@@ -124,6 +127,8 @@ impl ModeSelectView {
             mouse_idle_secs: 10.0,
             rust_btn_pill: M3PillState::new(0.0),
             java_btn_pill: M3PillState::new(0.0),
+            horizon_client: crate::launcher::horizon::find_client(),
+            rust_note: None,
             start_time: std::time::Instant::now(),
             last_frame_time: std::time::Instant::now(),
         }
@@ -133,9 +138,7 @@ impl ModeSelectView {
 impl Render for ModeSelectView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let frame_now = std::time::Instant::now();
-        let dt = frame_now
-            .duration_since(self.last_frame_time)
-            .as_secs_f32();
+        let dt = frame_now.duration_since(self.last_frame_time).as_secs_f32();
         self.last_frame_time = frame_now;
 
         let vp = window.viewport_size();
@@ -179,8 +182,7 @@ impl Render for ModeSelectView {
         );
 
         let now_ms = self.start_time.elapsed().as_secs_f64() * 1000.0;
-        let pills_unsettled =
-            self.rust_btn_pill.tick(now_ms) || self.java_btn_pill.tick(now_ms);
+        let pills_unsettled = self.rust_btn_pill.tick(now_ms) || self.java_btn_pill.tick(now_ms);
 
         let settling = (rust_lift - if rust_hovered { 1.0 } else { 0.0 }).abs() > 0.002
             || (java_lift - if java_hovered { 1.0 } else { 0.0 }).abs() > 0.002
@@ -229,9 +231,7 @@ impl Render for ModeSelectView {
             let eff_size = size * (1.0 + 0.06 * lift);
             let eff_rot = rot + 12.0 * lift * dir;
 
-            floating.push(
-                floating_shape(kind, x, y, eff_size, eff_rot, ink).into_any_element(),
-            );
+            floating.push(floating_shape(kind, x, y, eff_size, eff_rot, ink).into_any_element());
         }
 
         // Rust palette (M3 dark red tonal).
@@ -463,17 +463,84 @@ impl Render for ModeSelectView {
                                         .text_size(px(14.5))
                                         .text_color(m3_rgba_hex(0x690005, 1.0))
                                         .child("Choose Rust"),
-                                    |_, _window, _cx| {
+                                    |this, _window, cx| {
                                         if let Ok(mut s) = data::load_settings() {
                                             s.engine = Some("rust".into());
                                             let _ = data::save_settings(&s);
                                         }
                                         let _ = data::set_enginepage_selected(true);
                                         tracing::info!("Engine selected: Rust");
+                                        // Drive the desktop Horizon build. (The
+                                        // Android app's Rust card is still
+                                        // reserved; on desktop we launch.)
+                                        match this.horizon_client.clone() {
+                                            Some(bin) => {
+                                                match crate::launcher::horizon::launch(&bin) {
+                                                    Ok(()) => {
+                                                        tracing::info!(
+                                                            "Horizon client launched: {}",
+                                                            bin.display()
+                                                        );
+                                                        this.rust_note = Some((
+                                                            "Horizon client running — switch to the game window."
+                                                                .into(),
+                                                            false,
+                                                        ));
+                                                    }
+                                                    Err(err) => {
+                                                        tracing::warn!(
+                                                            "Horizon launch failed: {}",
+                                                            err
+                                                        );
+                                                        this.rust_note = Some((
+                                                            format!("Could not launch the Horizon client: {err}"),
+                                                            true,
+                                                        ));
+                                                    }
+                                                }
+                                            }
+                                            None => {
+                                                this.rust_note = Some((
+                                                    "No Horizon desktop build found — build one with                                                      Horizon/ci/build-desktop.sh (or set HORIZON_CLIENT_BIN)."
+                                                        .into(),
+                                                    true,
+                                                ));
+                                            }
+                                        }
+                                        cx.notify();
                                     },
                                     cx,
                                 )),
-                            ),
+                            )
+                            // Engine status: what this card drives on desktop.
+                            .child({
+                                let (text, color) = if let Some((msg, is_error)) = &self.rust_note {
+                                    let color = if *is_error {
+                                        m3_rgba_hex(0xFFB4A8, 1.0)
+                                    } else {
+                                        rust_title
+                                    };
+                                    (msg.clone(), color)
+                                } else if self.horizon_client.is_some() {
+                                    (
+                                        "Horizon desktop build detected — Choose Rust launches it."
+                                            .to_string(),
+                                        rust_title,
+                                    )
+                                } else {
+                                    (
+                                        "No Horizon desktop build yet — Horizon/ci/build-desktop.sh builds one."
+                                            .to_string(),
+                                        rust_body,
+                                    )
+                                };
+                                div()
+                                    .mt(px(8.0))
+                                    .text_size(px(12.0))
+                                    .text_color(color)
+                                    .text_center()
+                                    .child(text)
+                            }),
                     )
                     // ================= JAVA CARD =================
                     .child(

@@ -124,7 +124,11 @@ comment) and stays manual-only.
 
 | Item | State |
 | --- | --- |
-| §1 build-desktop.sh | pending |
-| §2 horizon-desktop-build.yml | pending |
-| §3 launcher Rust-mode wiring | pending |
-| §4 docs | pending |
+| §1 build-desktop.sh | done (`20-1`) |
+| §2 horizon-desktop-build.yml | done (`20-2`) |
+| §3 launcher Rust-mode wiring | done (`20-3`: `launcher/horizon.rs` + Engine Select card; `cargo check` clean, no new clippy warnings) |
+| §4 docs | done (`20-1`) |
+
+Post-push verification: the `horizon-desktop-build` workflow was dispatched
+manually; run watched via the API (see the follow-up commits below if it
+needed fixes — same play as the Astral-Ports `/9`–`/12` rounds).
