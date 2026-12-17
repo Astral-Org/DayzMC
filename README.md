@@ -1,6 +1,6 @@
 <div align="center">
 
-<img width="640" alt="DayzMC Banner" src="https://github.com/Astral-Org/DayzMC/blob/main/Readme/dayzmc_nobackground.png?raw=true" />
+<img width="640" alt="DayzMC Banner" src="https://github.com/Astral-Org/DayzMC/blob/main/assets/dayzmc_nobackground.png?raw=true" />
 
 # DayzMC
 
@@ -24,7 +24,7 @@
 | :--- | :--- |
 | **Material UI 3 Design** | Clean, adaptive, and responsive interface following Material You guidelines. |
 | **Dual Rust & Java Modes** | Switch seamlessly between native Rust-based Minecraft and traditional Java Edition in one launcher. |
-
+| **Horizon Engine In-Repo** | The Rust reimplementation of Minecraft: Java Edition is vendored in `Horizon/` — build it locally and launch it straight from the launcher's Home page. |
 
 ---
 
@@ -42,30 +42,66 @@ Have questions, want to share feedback, or looking to follow development updates
 
 ## Getting Started
 
+**Everything compiles locally from source — there is no CI and no prebuilt
+artifacts.** You run the builds yourself.
+
 ### Prerequisites
 * **Rust** (latest stable toolchain via `rustup`)
 * **Java Development Kit (JDK)** 17 or 21 (for running modern Minecraft versions)
 * **Git**
 
-### Building from Source
+### Build the launcher
 
 ```bash
 # 1. Clone the repository
 git clone https://github.com/Astral-Org/DayzMC.git
 cd DayzMC
 
-# 2. Navigate to the source directory
+# 2. Build and run the desktop launcher
 cd source
-
-# 3. Build and run the launcher
 cargo run --release
 ```
+
+### Build the Horizon engine (the Rust mode)
+
+```bash
+# One-time: the engine builds the wasm std from the Rust source distribution
+rustup component add rust-src
+
+# Build the desktop client
+cd Horizon
+./ci/build-desktop.sh fast          # -> dist/horizon-client
+./ci/build-desktop.sh release       # optimized build
+```
+
+The launcher picks a built client up automatically — launch it from the
+**Horizon engine** card on the launcher's Home page, or via Engine Select →
+*Choose Rust*.
+
+---
+
+## Repository layout
+
+```
+DayzMC/
+├── assets/     Banner and README images
+├── Docs/       Internal reference docs (logging, data folder, startup flow)
+├── Horizon/    The Horizon engine — the Rust reimplementation of Minecraft: Java Edition
+├── dplan/      Implementation plan records
+├── engine/     Java-on-mobile engine research (Minecraft: Java Edition on Android)
+├── source/     The desktop launcher — the Java UI
+├── LICENSE
+└── README.md
+```
+
+The Android port of this launcher lives in the
+[Astral-Ports](https://github.com/Astral-Org/Astral-Ports) repository.
 
 ---
 
 ## Star History
 
-If you enjoy using **DayzMC**, consider giving the repository a star to support the project!
+If you enjoy using **DayzMC**, please consider giving the repository a star to support the project!
 
 <div align="center">
 
@@ -78,30 +114,6 @@ If you enjoy using **DayzMC**, consider giving the repository a star to support 
 </a>
 
 </div>
-
----
-
-## The Horizon engine + Android ports
-
-The **Horizon** engine — the Rust reimplementation of Minecraft: Java Edition
-([10yukine/meridian](https://github.com/10yukine/meridian)) behind the
-launcher's *"Rust engine"* mode — is vendored in
-[`Horizon/`](Horizon/README.md), which owns **both build targets**: the desktop
-game client (`ci/build-desktop.sh` → `dist/horizon-client`, launched by the
-desktop Engine Select *"Choose Rust"* button) and the Android APK
-(`ci/build-apk.sh`). DayzMC's Android places (merged from the former
-[Astral-Ports](https://github.com/Astral-Org/Astral-Ports) repo) live in
-[`Android/`](Android/):
-
-| Port | Path | What it is | CI artifact |
-| :--- | :--- | :--- | :--- |
-| Horizon (desktop) | [`Horizon/`](Horizon/README.md) | The vendored engine's desktop client build — what the Rust mode launches | `horizon-desktop-build` → `Horizon-desktop-client` |
-| Horizon (Android) | [`Horizon/`](Horizon/README.md) | Horizon on Android (NativeActivity + Vulkan + touch controls) | `horizon-android-build` → `Horizon-debug-apk` |
-| DayzMC (Android) | [`Android/DayzMC/`](Android/DayzMC/README.md) | Jetpack Compose / Material 3 port of this launcher (Microsoft auth, Discover, instances, skins) | `android-build` → `DayzMC-debug-apk` |
-
-The Engine Select *"Rust engine"* card drives the Horizon port — on desktop it
-detects and launches the built client; the Android app's card is still
-reserved. Both sides share the same data-folder formats where applicable.
 
 ---
 

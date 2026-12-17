@@ -1,8 +1,8 @@
+# Rust build output
+/source/target/
+
+# Python helper artifacts (local tooling only — never shipped)
 *.py
-/source/target/*
-.folder/*
-PYERROR/*
-target/*
-./apply_backup/*
-gitpy/*
-Android/DayzMC/source/target/*
+
+# OS clutter
+.DS_Store

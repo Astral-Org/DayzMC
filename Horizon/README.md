@@ -1,7 +1,6 @@
 # Horizon (Astral place — desktop + Android builds)
 
-[![horizon-android-build](https://github.com/Astral-Org/DayzMC/actions/workflows/horizon-android-build.yml/badge.svg)](https://github.com/Astral-Org/DayzMC/actions/workflows/horizon-android-build.yml)
-[![horizon-desktop-build](https://github.com/Astral-Org/DayzMC/actions/workflows/horizon-desktop-build.yml/badge.svg)](https://github.com/Astral-Org/DayzMC/actions/workflows/horizon-desktop-build.yml)
+No CI builds this — **you build it yourself** with the scripts below.
 
 **Horizon** — the Rust reimplementation of Minecraft: Java Edition (game
 version **26.3**, pinned in [`source/research-lock.json`](source/research-lock.json)) —
@@ -20,9 +19,10 @@ entry crate and packaging differ. The desktop launcher
 Select *"Choose Rust"* button detects `dist/horizon-client` and launches it.
 
 This is the engine side of the Astral stack. The
-[DayzMC Android launcher](../Android/DayzMC/android/README.md) ships the
-Compose/Material 3 UI whose Engine Select screen reserves a *"Rust engine"*
-card that is meant to drive the Android build the same way.
+[DayzMC Android launcher](https://github.com/Astral-Org/Astral-Ports) (in the
+Astral-Ports repo) ships the Compose/Material 3 UI whose Engine Select screen
+reserves a *"Rust engine"* card that is meant to drive the Android build the
+same way.
 
 ## Where the code comes from
 
@@ -53,7 +53,7 @@ Horizon/
 ├── README.md                 # this file
 ├── ci/
 │   ├── build-desktop.sh      # desktop build (host cargo, horizon-client)
-│   └── build-apk.sh          # Linux APK build (CI port of the upstream PowerShell script)
+│   └── build-apk.sh          # Linux port of the upstream PowerShell build script
 ├── dist/                     # built binaries land here (git-ignored)
 └── source/                   # vendored meridian workspace
     ├── Cargo.toml           # 79-crate workspace (horizon-* engine + meridian-* Android glue)
@@ -88,8 +88,7 @@ The script mirrors the Android pipeline up to the native build: build
 logical-zoom + bedrock-hud WASM mods, try the precompiled parity exporters
 (optional on dev builds), then `cargo build --locked -p horizon-client
 --profile fast|release` for the host platform and copy the binary to `dist/`.
-The [`horizon-desktop-build`](../.github/workflows/horizon-desktop-build.yml)
-workflow runs the same script on demand (manual dispatch only — heavy build).
+There is no CI — run the script yourself.
 
 On first run the client downloads and prepares the game files from Mojang
 (Java 25 runtime + resources for 26.3), like the Android build does on-device.
@@ -97,9 +96,8 @@ On first run the client downloads and prepares the game files from Mojang
 ### Android (`ci/build-apk.sh`)
 
 The upstream build script is PowerShell/Windows-only, so
-[`ci/build-apk.sh`](ci/build-apk.sh) mirrors it for Linux (used by the
-[`horizon-android-build`](../.github/workflows/horizon-android-build.yml)
-workflow):
+[`ci/build-apk.sh`](ci/build-apk.sh) mirrors it for Linux — run it yourself
+(no CI):
 
 ```bash
 # Requires: ANDROID_HOME with platforms;android-36, build-tools;36.0.0,
@@ -153,7 +151,7 @@ builds never touch, to keep the Astral repo lean:
 | Dropped | Size | Why it is safe |
 | :--- | --- | :--- |
 | `launcher/` | 23 MB | Desktop GPUI launcher (`horizon-launcher`) — superseded by DayzMC itself; explicitly excluded from the Cargo workspace |
-| `tools/` | 20 MB | Upstream release engineering (`tools/ci/rust-version` = Rust **1.99.1** — pinned in the CI workflows instead) |
+| `tools/` | 20 MB | Upstream release engineering (`tools/ci/rust-version` = Rust **1.99.1** — pinned by the build scripts instead) |
 | `benchmarks/` | 8 MB | Not a workspace member |
 | `tests/` | 3.2 MB | Referenced only by `#[cfg(test)]` fixtures |
 | `docs/media/` | 9.4 MB | Images only |
@@ -187,8 +185,8 @@ OR MICROSOFT. Minecraft is a trademark of Mojang Synergies AB. See the
 ## Status & next steps
 
 - [x] Vendor the Horizon implementation (meridian) into `source/`
-- [x] Linux CI build pipeline for Android (`ci/build-apk.sh` + `horizon-android-build` workflow)
-- [x] Desktop build (`ci/build-desktop.sh` + `horizon-desktop-build` workflow, manual dispatch)
+- [x] Linux build script for Android (`ci/build-apk.sh` — local, no CI)
+- [x] Desktop build (`ci/build-desktop.sh` — local, no CI)
 - [x] Desktop launcher wiring: DayzMC Engine Select *"Choose Rust"* launches the detected desktop build
 - [ ] Android launcher wiring: DayzMC Android's Engine Select *"Rust engine"* card still reserved
 - [ ] Release signing + GitHub Releases (`horizon-android-*` tags, like DayzMC)
