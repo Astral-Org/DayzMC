@@ -27,6 +27,7 @@ use crate::ui::root::RootView;
 use std::ops::Range;
 
 mod dialogs;
+mod home_bg;
 mod skin3d;
 mod skins;
 use dialogs::JavaDialogs;
@@ -340,6 +341,8 @@ pub struct JavaClientView {
 
     dialogs: JavaDialogs,
     skin_state: SkinState,
+    // M3E rotating shape background, animated on the Home tab only.
+    home_bg: home_bg::HomeBackground,
     entrance_hero: M3Motion,
     entrance_footer: M3Motion,
 }
@@ -683,6 +686,7 @@ impl JavaClientView {
             content_anim_start_ms: now,
             dialogs,
             skin_state: SkinState::new(now),
+            home_bg: home_bg::HomeBackground::new(0x2A10_F3C1 & 0xFFFF, now),
             entrance_hero: M3Motion::spatial(0.0, now),
             entrance_footer: M3Motion::spatial(0.0, now),
         };
@@ -1053,6 +1057,11 @@ impl JavaClientView {
         // The 3D skin preview's idle spin only ticks while the Skins tab is
         // visible — no animation frames are burned on other tabs.
         if self.selected_nav == 2 && self.skin_state.is_animating(now_ms) {
+            animating = true;
+        }
+        // The Home background shape field animates while Home is visible.
+        if self.selected_nav == 0 {
+            self.home_bg.tick(now_ms);
             animating = true;
         }
         if now_ms < self.content_anim_end() {
@@ -1775,6 +1784,9 @@ impl JavaClientView {
             .relative()
             .overflow_hidden()
             .bg(color(ColorRole::SURFACE))
+            // M3 Expressive rotating shape background, painted behind the
+            // content (see home_bg).
+            .child(self.home_bg.render())
             .child(
                 div()
                     .size_full()
