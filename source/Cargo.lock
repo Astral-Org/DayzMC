@@ -1251,6 +1251,7 @@ dependencies = [
  "dirs",
  "gpui-kit",
  "gpui-kit-material",
+ "image",
  "reqwest",
  "rust-embed",
  "serde",

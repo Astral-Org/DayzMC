@@ -57,6 +57,8 @@ uuid.workspace = true
 chrono.workspace = true
 dirs.workspace = true
 rust-embed.workspace = true
+# Decoding skin PNGs + pinning animated GIF icons to their first frame.
+image = { version = "0.25", default-features = false, features = ["png", "gif"] }
 
 
 [profile.release]

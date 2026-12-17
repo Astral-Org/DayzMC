@@ -24,6 +24,7 @@ use crate::launcher::java::catalog::{
 };
 use crate::launcher::java::instances::{self, InstanceConfig};
 use crate::ui::root::RootView;
+use std::ops::Range;
 
 mod dialogs;
 mod skins;
@@ -246,9 +247,10 @@ const DISCOVER_TABS: [(&str, &str); 6] = [
 ];
 
 /// Precomputed display model for one catalog card row (perf/2): everything
-/// `render_catalog_card` needs is built once when the list is (re)filtered, so
+/// `catalog_card` needs is built once when the list is (re)filtered, so
 /// the render path does no RFC-3339 parsing, no `format!` label building and
-/// no repeated String clones per frame.
+/// no repeated String clones per frame. The resolved icon cache path is
+/// precomputed too, so a visible row never touches the icon machinery.
 pub(super) struct CatalogRowVm {
     pub item: Rc<CatalogItem>,
     pub title: String,
@@ -259,10 +261,13 @@ pub(super) struct CatalogRowVm {
     pub follows_label: String,
     pub loader_label: &'static str,
     pub tags: Vec<String>,
+    /// Icon cache path resolved when the row model was built; icons that
+    /// were still downloading arrive as `None` and re-dirty the list.
+    pub icon_path: Option<PathBuf>,
 }
 
 impl CatalogRowVm {
-    fn new(item: Rc<CatalogItem>) -> Self {
+    fn new(item: Rc<CatalogItem>, icon_path: Option<PathBuf>) -> Self {
         Self {
             author_label: format!("by {}", item.author),
             updated_label: relative_time(&item.updated_at),
@@ -272,6 +277,7 @@ impl CatalogRowVm {
             tags: item.categories.iter().take(4).cloned().collect(),
             title: item.title.clone(),
             description: item.description.clone(),
+            icon_path,
             item,
         }
     }
@@ -335,6 +341,232 @@ pub struct JavaClientView {
     entrance_footer: M3Motion,
 }
 
+/// One Discover catalog card (redesigned): fixed height so the virtualized
+/// `uniform_list` keeps every row uniform; icon paths and display labels are
+/// precomputed in the row model, so this is pure presentation.
+fn catalog_card(row: &CatalogRowVm, index: usize, view: WeakEntity<JavaClientView>) -> AnyElement {
+    let item = Rc::clone(&row.item);
+    let item_for_click = Rc::clone(&row.item);
+    let accent_bg = item
+        .accent
+        .map(|c| rgba((c << 8) | 0x55))
+        .unwrap_or_else(|| color(ColorRole::SURFACE_CONTAINER_HIGHEST));
+
+    let icon = if let Some(path) = row.icon_path.clone() {
+        img(path)
+            .size(px(64.0))
+            .object_fit(ObjectFit::Cover)
+            .into_any_element()
+    } else {
+        div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(role_icon(
+                if item.kind == CatalogKind::Modpack {
+                    "inventory_2"
+                } else {
+                    "extension"
+                },
+                28.0,
+                ColorRole::ON_SURFACE_VARIANT,
+            ))
+            .into_any_element()
+    };
+
+    let icon_box = div()
+        .size(px(64.0))
+        .rounded(px(16.0))
+        .bg(accent_bg)
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .child(icon);
+
+    // Tags: up to 4 categories + loader, all precomputed in the row VM.
+    // Single fixed-height row (uniform card height), overflow hidden.
+    let mut tags = div().flex().flex_row().gap(px(6.0)).overflow_hidden();
+    for cat in &row.tags {
+        tags = tags.child(
+            div()
+                .px(px(8.0))
+                .py(px(2.0))
+                .rounded_full()
+                .flex_shrink_0()
+                .bg(color(ColorRole::SECONDARY_CONTAINER))
+                .child(
+                    m3_type(div(), TypeRole::LabelSmall)
+                        .text_color(color(ColorRole::ON_SECONDARY_CONTAINER))
+                        .child(cat.clone()),
+                ),
+        );
+    }
+    tags = tags.child(
+        div()
+            .px(px(8.0))
+            .py(px(2.0))
+            .rounded_full()
+            .flex_shrink_0()
+            .bg(color(ColorRole::TERTIARY_CONTAINER))
+            .child(
+                m3_type(div(), TypeRole::LabelSmall)
+                    .text_color(color(ColorRole::ON_TERTIARY_CONTAINER))
+                    .child(row.loader_label),
+            ),
+    );
+
+    let title_row = div()
+        .flex()
+        .flex_row()
+        .items_baseline()
+        .gap(rem(8.0))
+        .min_w_0()
+        .child(
+            m3_type(div(), TypeRole::TitleMedium)
+                .text_color(color(ColorRole::ON_SURFACE))
+                .truncate()
+                .child(row.title.clone()),
+        )
+        .child(
+            m3_type(div(), TypeRole::BodySmall)
+                .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                .flex_shrink_0()
+                .truncate()
+                .child(row.author_label.clone()),
+        );
+
+    let source_role = match item.source {
+        CatalogSource::Modrinth => ColorRole::SECONDARY_CONTAINER,
+        CatalogSource::CurseForge => ColorRole::TERTIARY_CONTAINER,
+    };
+    let source_on = match item.source {
+        CatalogSource::Modrinth => ColorRole::ON_SECONDARY_CONTAINER,
+        CatalogSource::CurseForge => ColorRole::ON_TERTIARY_CONTAINER,
+    };
+
+    // Right column: Install + stats, fixed width so every card aligns.
+    let stat = |icon_name: &str, label: &str| {
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(3.0))
+            .child(role_icon(icon_name, 14.0, ColorRole::ON_SURFACE_VARIANT))
+            .child(
+                m3_type(div(), TypeRole::LabelSmall)
+                    .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                    .child(label.to_string()),
+            )
+    };
+
+    let right_col = div()
+        .flex()
+        .flex_col()
+        .items_end()
+        .justify_center()
+        .gap(px(8.0))
+        // m3/5: fixed width so Install buttons and stat rows align across
+        // all cards regardless of text width.
+        .w(px(132.0))
+        .flex_shrink_0()
+        .child(
+            // perf/2: short stable element ids instead of long format!
+            // strings including source/kind/id per frame.
+            material_button(format!("java-install-{index}"), ButtonVariant::Tonal)
+                .button_size(ButtonSize::Small)
+                .icon(button_icon("add"))
+                .child("Install")
+                .on_click(move |_, _, cx| {
+                    let item = Rc::clone(&item_for_click);
+                    let _ = view.update(cx, |this, cx| {
+                        this.install_catalog_project(item.as_ref(), cx)
+                    });
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(rem(10.0))
+                .child(stat("download", &row.downloads_label))
+                .child(stat("favorite", &row.follows_label)),
+        )
+        .child(stat("schedule", &row.updated_label));
+
+    MaterialCard::new(format!("java-discover-item-{index}"), CardVariant::Filled)
+        .rounded(px(22.0))
+        .w_full()
+        .h(px(150.0))
+        .p(rem(12.0))
+        .accessibility_label(row.title.clone())
+        .child(
+            div()
+                .w_full()
+                .h_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(rem(14.0))
+                .child(icon_box)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .justify_center()
+                        .gap(px(5.0))
+                        .child(title_row)
+                        .child(
+                            m3_type(div(), TypeRole::BodyMedium)
+                                .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                                .line_clamp(2)
+                                .h(px(40.0))
+                                .child(row.description.clone()),
+                        )
+                        .child(
+                            div()
+                                .h(px(22.0))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .overflow_hidden()
+                                .child(tags),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(rem(8.0))
+                                .child(
+                                    div()
+                                        .px(px(8.0))
+                                        .py(px(2.0))
+                                        .rounded_full()
+                                        .bg(color(source_role))
+                                        .child(
+                                            m3_type(div(), TypeRole::LabelSmall)
+                                                .text_color(color(source_on))
+                                                .child(item.source.label()),
+                                        ),
+                                )
+                                .child(
+                                    m3_type(div(), TypeRole::LabelSmall)
+                                        .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                                        .child(item.kind.label()),
+                                ),
+                        ),
+                )
+                .child(right_col),
+        )
+        .into_any_element()
+}
+
 impl JavaClientView {
     pub fn new(parent: WeakEntity<RootView>, cx: &mut Context<Self>) -> Self {
         let now = 0.0;
@@ -395,6 +627,10 @@ impl JavaClientView {
                         }
                     }
                     if any {
+                        // Icon arrived: the row models cache resolved icon
+                        // paths, so rebuild them on the next render.
+                        view.discover_items_dirty = true;
+                        view.dialogs.search_results_dirty = true;
                         cx.notify();
                     }
                 });
@@ -733,12 +969,24 @@ impl JavaClientView {
             _ => items.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase())),
         }
         self.discover_total = items.len();
-        if items.len() > view_count {
+        // A view count of 0 means "All": the list is virtualized
+        // (`uniform_list`), so every row is cheap and only the visible ones
+        // are ever laid out or painted.
+        if view_count > 0 && items.len() > view_count {
             items.truncate(view_count);
         }
         self.discover_rows = items
             .into_iter()
-            .map(|item| Rc::new(CatalogRowVm::new(Rc::new(item))))
+            .map(|item| {
+                // Resolve (and queue) the icon once per rebuild, not per
+                // frame: `icon_path_for` only hits the in-memory cache or
+                // enqueues a download.
+                let icon_path = item
+                    .icon_url
+                    .as_deref()
+                    .and_then(|url| self.icon_path_for(url));
+                Rc::new(CatalogRowVm::new(Rc::new(item), icon_path))
+            })
             .collect();
         self.discover_items_dirty = false;
     }
@@ -1492,7 +1740,6 @@ impl JavaClientView {
     fn render_discover_list(
         &mut self,
         now_ms: f64,
-        items: Vec<Rc<CatalogRowVm>>,
         loading: bool,
         query: &str,
         source: CatalogSource,
@@ -1553,7 +1800,7 @@ impl JavaClientView {
                 .into_any_element();
         }
 
-        if loading && items.is_empty() {
+        if loading && self.discover_rows.is_empty() {
             let mut rows = div().flex().flex_col().gap(rem(10.0));
             for i in 0..5 {
                 rows = rows.child(
@@ -1641,7 +1888,7 @@ impl JavaClientView {
                 .into_any_element();
         }
 
-        if items.is_empty() {
+        if self.discover_rows.is_empty() {
             let p = self.content_anim_progress(now_ms, 0).1.clamp(0.0, 1.0);
             let (title, subtitle, icon_name) = if !query.trim().is_empty() {
                 (
@@ -1717,271 +1964,39 @@ impl JavaClientView {
                 .into_any_element();
         }
 
-        let mut list = div()
-            .id("java-discover-list")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(rem(10.0))
-            .pt(rem(2.0))
-            .pb(rem(8.0));
-
-        for (index, row) in items.into_iter().enumerate() {
-            let (raw_p, _eased_p) = self.content_anim_progress(now_ms, index);
-            let opacity = raw_p.clamp(0.0, 1.0);
-            let card = self.render_catalog_card(&row, index, view.clone());
-            list = list.child(div().opacity(opacity).child(card));
-        }
-        list.into_any_element()
-    }
-
-    fn render_catalog_card(
-        &mut self,
-        row: &CatalogRowVm,
-        index: usize,
-        view: WeakEntity<JavaClientView>,
-    ) -> AnyElement {
-        let item = Rc::clone(&row.item);
-        let item_for_click = Rc::clone(&row.item);
-        let accent_bg = item
-            .accent
-            .map(|c| rgba((c << 8) | 0x55))
-            .unwrap_or_else(|| color(ColorRole::SURFACE_CONTAINER_HIGHEST));
-
-        let icon = if let Some(path) = item
-            .icon_url
-            .as_deref()
-            .and_then(|url| self.icon_path_for(url))
-        {
-            img(path)
-                .size(px(64.0))
-                .object_fit(ObjectFit::Cover)
-                .into_any_element()
-        } else {
-            div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(role_icon(
-                    if item.kind == CatalogKind::Modpack {
-                        "inventory_2"
-                    } else {
-                        "extension"
-                    },
-                    28.0,
-                    ColorRole::ON_SURFACE_VARIANT,
-                ))
-                .into_any_element()
-        };
-
-        let icon_box = div()
-            .size(px(64.0))
-            .rounded(px(16.0))
-            .bg(accent_bg)
-            .overflow_hidden()
-            .flex()
-            .items_center()
-            .justify_center()
-            .flex_shrink_0()
-            .child(icon);
-
-        // Tags: up to 4 categories + loader (precomputed in the row VM).
-        let mut tags = div().flex().flex_row().flex_wrap().gap(px(8.0));
-        for cat in &row.tags {
-            tags = tags.child(
-                div()
-                    .px(px(8.0))
-                    .py(px(3.0))
-                    .rounded_full()
-                    .bg(color(ColorRole::SECONDARY_CONTAINER))
-                    .child(
-                        m3_type(div(), TypeRole::LabelSmall)
-                            .text_color(color(ColorRole::ON_SECONDARY_CONTAINER))
-                            .child(cat.clone()),
-                    ),
-            );
-        }
-        let loader = row.loader_label;
-        tags = tags.child(
-            div()
-                .px(px(8.0))
-                .py(px(3.0))
-                .rounded_full()
-                .bg(color(ColorRole::TERTIARY_CONTAINER))
-                .child(
-                    m3_type(div(), TypeRole::LabelSmall)
-                        .text_color(color(ColorRole::ON_TERTIARY_CONTAINER))
-                        .child(loader),
-                ),
-        );
-
-        let title_row = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(rem(8.0))
-            .min_w_0()
-            .child(
-                m3_type(div(), TypeRole::TitleMedium)
-                    .text_color(color(ColorRole::ON_SURFACE))
-                    .truncate()
-                    .child(row.title.clone()),
-            )
-            .child(
-                m3_type(div(), TypeRole::BodySmall)
-                    .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                    .flex_shrink_0()
-                    .child(row.author_label.clone()),
-            );
-
-        let source_role = match item.source {
-            CatalogSource::Modrinth => ColorRole::SECONDARY_CONTAINER,
-            CatalogSource::CurseForge => ColorRole::TERTIARY_CONTAINER,
-        };
-        let source_on = match item.source {
-            CatalogSource::Modrinth => ColorRole::ON_SECONDARY_CONTAINER,
-            CatalogSource::CurseForge => ColorRole::ON_TERTIARY_CONTAINER,
-        };
-
-        let right_col = div()
-            .flex()
-            .flex_col()
-            .items_end()
-            .gap(px(8.0))
-            // m3/5: fixed width so Install buttons and stat rows align across
-            // all cards regardless of text width.
-            .w(px(120.0))
-            .flex_shrink_0()
-            .child(
-                // perf/2: short stable element ids instead of long format!
-                // strings including source/kind/id per frame.
-                material_button(format!("java-install-{index}"), ButtonVariant::Tonal)
-                .button_size(ButtonSize::Small)
-                .icon(button_icon("add"))
-                .child("Install")
-                .on_click(move |_, _, cx| {
-                    let item = Rc::clone(&item_for_click);
-                    let _ = view.update(cx, |this, cx| {
-                        this.install_catalog_project(item.as_ref(), cx)
-                    });
-                }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(rem(10.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(4.0))
-                            .child(role_icon(
-                                "download",
-                                14.0,
-                                ColorRole::ON_SURFACE_VARIANT,
-                            ))
-                            .child(
-                                m3_type(div(), TypeRole::LabelSmall)
-                                    .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                                    .child(row.downloads_label.clone()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(4.0))
-                            .child(role_icon(
-                                "favorite",
-                                14.0,
-                                ColorRole::ON_SURFACE_VARIANT,
-                            ))
-                            .child(
-                                m3_type(div(), TypeRole::LabelSmall)
-                                    .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                                    .child(row.follows_label.clone()),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(4.0))
-                    .child(role_icon(
-                        "schedule",
-                        14.0,
-                        ColorRole::ON_SURFACE_VARIANT,
-                    ))
-                    .child(
-                        m3_type(div(), TypeRole::LabelSmall)
-                            .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                            .child(row.updated_label.clone()),
-                    ),
-            );
-
-        MaterialCard::new(format!("java-discover-item-{index}"), CardVariant::Filled)
-        .rounded(px(22.0))
-        .w_full()
-        .p(rem(12.0))
-        .accessibility_label(row.title.clone())
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(rem(14.0))
-                .child(icon_box)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(5.0))
-                        .child(title_row)
-                        .child(
-                            m3_type(div(), TypeRole::BodyMedium)
-                                .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                                .line_clamp(2)
-                                .child(row.description.clone()),
-                        )
-                        .child(tags)
-                        .child(
+        // Virtualized list: `uniform_list` lays out and paints only the rows
+        // the user can actually see (SUPER CHECK). Row models carry resolved
+        // icon paths, so a visible row does no icon work on the paint path.
+        let row_count = self.discover_rows.len();
+        uniform_list(
+            "java-discover-list",
+            row_count,
+            cx.processor(
+                move |this: &mut JavaClientView,
+                      range: Range<usize>,
+                      _window: &mut Window,
+                      _cx: &mut Context<JavaClientView>| {
+                    let view = _cx.entity().downgrade();
+                    let now = this.now_ms();
+                    range
+                        .map(|index| {
+                            let row = this.discover_rows[index].clone();
+                            let (raw_p, _eased_p) =
+                                this.content_anim_progress(now, index);
+                            let opacity = raw_p.clamp(0.0, 1.0);
                             div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(rem(8.0))
-                                .child(
-                                    div()
-                                        .px(px(8.0))
-                                        .py(px(3.0))
-                                        .rounded_full()
-                                        .bg(color(source_role))
-                                        .child(
-                                            m3_type(div(), TypeRole::LabelSmall)
-                                                .text_color(color(source_on))
-                                                .child(item.source.label()),
-                                        ),
-                                )
-                                .child(
-                                    m3_type(div(), TypeRole::LabelSmall)
-                                        .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                                        .child(item.kind.label()),
-                                ),
-                        ),
-                )
-                .child(right_col),
+                                .opacity(opacity)
+                                .child(catalog_card(&row, index, view.clone()))
+                                .into_any_element()
+                        })
+                        .collect()
+                },
+            ),
         )
+        // The gap between virtual rows is baked into each card's fixed
+        // height (uniform lists do not support row gaps).
+        .flex_1()
+        .min_h_0()
         .into_any_element()
     }
 
@@ -2010,7 +2025,6 @@ impl JavaClientView {
             .unwrap_or(false);
 
         self.ensure_discover_items(source, kind, &query, sort_idx, view_count);
-        let items = self.discover_rows.clone();
         let total = self.discover_total;
 
         let heading = match tab {
@@ -2019,12 +2033,70 @@ impl JavaClientView {
             _ => format!("Discover {}", DISCOVER_TABS[tab].0.to_lowercase()),
         };
 
-        // Header with title + source switch.
+        // ── Header row: title block + result count ─────────────────────────
+        let result_count = match kind {
+            Some(_) => format!("{total} projects"),
+            None => "No feed yet".to_string(),
+        };
+        let header = div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_end()
+            .justify_between()
+            .gap(rem(12.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        m3_type(div(), TypeRole::HeadlineSmall)
+                            .text_color(color(ColorRole::ON_SURFACE))
+                            .child(heading),
+                    )
+                    .child(
+                        m3_type(div(), TypeRole::BodyMedium)
+                            .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                            .child("Browse mods and modpacks from Modrinth & CurseForge"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(rem(8.0))
+                    // m3/5: reserved spinner slot so the count label never
+                    // shifts when loading starts/stops.
+                    .child(
+                        div()
+                            .size(px(16.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(loading, |el| {
+                                el.child(role_icon(
+                                    "sync",
+                                    16.0,
+                                    ColorRole::ON_SURFACE_VARIANT,
+                                ))
+                            }),
+                    )
+                    .child(
+                        m3_type(div(), TypeRole::LabelLarge)
+                            .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                            .child(result_count),
+                    ),
+            );
+
+        // ── Search row: full-width search + source switch ──────────────────
         let source_switch = div()
             .flex()
             .flex_row()
             .items_center()
             .gap(rem(8.0))
+            .flex_shrink_0()
             .child(
                 FilterChip::new("java-source-modrinth", "Modrinth")
                     .icon(button_icon("public"))
@@ -2064,35 +2136,32 @@ impl JavaClientView {
                     }),
             );
 
-        // m3/5: the chips align to the headline block's end edge instead of
-        // floating at its vertical center.
-        let header = div()
+        let search_field = div()
+            .flex_1()
+            .min_w_0()
+            .child(
+                TextField::new("java-discover-search", &search)
+                    .w_full()
+                    .leading_icon(role_icon("search", 22.0, ColorRole::ON_SURFACE_VARIANT))
+                    .variant(TextFieldVariant::Outlined)
+                    .shape(TextFieldShape::Rounded),
+            );
+
+        let search_row = div()
             .w_full()
             .flex()
             .flex_row()
-            .items_end()
-            .justify_between()
+            .items_center()
             .gap(rem(12.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .child(
-                        m3_type(div(), TypeRole::HeadlineSmall)
-                            .text_color(color(ColorRole::ON_SURFACE))
-                            .child(heading),
-                    )
-                    .child(
-                        m3_type(div(), TypeRole::BodyMedium)
-                            .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                            .child("Browse mods and modpacks from Modrinth & CurseForge"),
-                    ),
-            )
+            .child(search_field)
             .child(source_switch);
 
-        // Category tabs as M3 filter chips inside a tonal shelf.
-        let mut tab_row = div().flex().flex_row().items_center().gap(rem(8.0));
+        // ── Category tabs: horizontally scrollable shelf ───────────────────
+        let mut tab_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(rem(8.0));
         for (i, (label, icon_name)) in DISCOVER_TABS.iter().enumerate() {
             let selected = tab == i;
             let view_tab = view.clone();
@@ -2114,61 +2183,88 @@ impl JavaClientView {
             );
         }
         let tabs_shelf = div()
+            .id("java-discover-tabs-scroll")
             .w_full()
             .flex()
+            .overflow_x_scroll()
             .flex_row()
             .items_center()
             .gap(rem(8.0))
             .pb(rem(2.0))
             .child(tab_row);
 
-        let search_field = div().w_full().child(
-            TextField::new("java-discover-search", &search)
-                .w_full()
-                .leading_icon(role_icon("search", 22.0, ColorRole::ON_SURFACE_VARIANT))
-                .variant(TextFieldVariant::Outlined)
-                .shape(TextFieldShape::Rounded),
-        );
-
-        let sort_labels = ["Downloads", "Follows", "Recently updated", "Name (A–Z)"];
+        // ── Controls row: real dropdown menus for sort + view ─────────────
+        let sort_labels = ["Downloads", "Follows", "Recently updated", "Name (A\u{2013}Z)"];
         let sort_label = sort_labels[sort_idx.min(sort_labels.len() - 1)];
-        let sort_button = material_button("java-discover-sort", ButtonVariant::Tonal)
+        let sort_trigger = material_button("java-discover-sort", ButtonVariant::Tonal)
             .button_size(ButtonSize::Small)
             .icon(button_icon("sort"))
-            .child(format!("Sort by: {sort_label}"))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.discover_sort = (this.discover_sort + 1) % 4;
-                this.discover_items_dirty = true;
-                let now = this.now_ms();
-                this.note_content_changed(now);
-                cx.notify();
-            }));
+            .icon_position(ButtonIconPosition::Trailing)
+            .child(format!("Sort by: {sort_label}"));
+        let sort_menu = MaterialMenu::new("java-discover-sort-menu").items(
+            sort_labels
+                .iter()
+                .enumerate()
+                .map(|(i, label)| {
+                    let view_item = view.clone();
+                    MaterialMenuItem::new(*label)
+                        .selected(i == sort_idx)
+                        .leading(button_icon("sort"))
+                        .on_click(move |_, _, cx| {
+                            let _ = view_item.update(cx, |this, cx| {
+                                if this.discover_sort != i {
+                                    this.discover_sort = i;
+                                    this.discover_items_dirty = true;
+                                    let now = this.now_ms();
+                                    this.note_content_changed(now);
+                                    cx.notify();
+                                }
+                            });
+                        })
+                }),
+        );
+        let sort_popup = MenuPopup::new("java-discover-sort-popup", sort_trigger, sort_menu);
 
-        let view_button = material_button("java-discover-view", ButtonVariant::Tonal)
+        // A view count of 0 renders every fetched project — the list is
+        // virtualized, so it costs nothing extra.
+        let view_options: [(usize, &str); 4] =
+            [(30, "30"), (60, "60"), (100, "100"), (0, "All")];
+        let view_label = view_options
+            .iter()
+            .find(|(count, _)| *count == view_count)
+            .map(|(_, label)| *label)
+            .unwrap_or("30");
+        let view_trigger = material_button("java-discover-view", ButtonVariant::Tonal)
             .button_size(ButtonSize::Small)
-            .icon(button_icon("grid_view"))
-            .child(format!("View: {view_count}"))
-            .on_click(cx.listener(|this, _, _, cx| {
-                const VIEW_OPTIONS: [usize; 3] = [10, 20, 30];
-                let pos = VIEW_OPTIONS
-                    .iter()
-                    .position(|v| *v == this.discover_view)
-                    .unwrap_or(1);
-                this.discover_view = VIEW_OPTIONS[(pos + 1) % VIEW_OPTIONS.len()];
-                this.discover_items_dirty = true;
-                let now = this.now_ms();
-                this.note_content_changed(now);
-                cx.notify();
-            }));
-
-        let result_count = match kind {
-            Some(_) => format!("{total} projects"),
-            None => "No feed yet".to_string(),
-        };
+            .icon(button_icon("arrow_drop_down"))
+            .icon_position(ButtonIconPosition::Trailing)
+            .child(format!("View: {view_label}"));
+        let view_menu = MaterialMenu::new("java-discover-view-menu").items(
+            view_options
+                .iter()
+                .map(|(count, label)| {
+                    let view_item = view.clone();
+                    let picked = *count;
+                    MaterialMenuItem::new(*label)
+                        .selected(picked == view_count)
+                        .leading(button_icon("grid_view"))
+                        .on_click(move |_, _, cx| {
+                            let _ = view_item.update(cx, |this, cx| {
+                                if this.discover_view != picked {
+                                    this.discover_view = picked;
+                                    this.discover_items_dirty = true;
+                                    let now = this.now_ms();
+                                    this.note_content_changed(now);
+                                    cx.notify();
+                                }
+                            });
+                        })
+                }),
+        );
+        let view_popup = MenuPopup::new("java-discover-view-popup", view_trigger, view_menu);
 
         let controls = div()
             .w_full()
-            .h(px(36.0))
             .flex()
             .flex_row()
             .items_center()
@@ -2180,36 +2276,8 @@ impl JavaClientView {
                     .flex_row()
                     .items_center()
                     .gap(rem(8.0))
-                    .child(sort_button)
-                    .child(view_button),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(rem(8.0))
-                    // m3/5: reserved spinner slot so the count label never
-                    // shifts when loading starts/stops.
-                    .child(
-                        div()
-                            .size(px(16.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .when(loading, |el| {
-                                el.child(role_icon(
-                                    "sync",
-                                    16.0,
-                                    ColorRole::ON_SURFACE_VARIANT,
-                                ))
-                            }),
-                    )
-                    .child(
-                        m3_type(div(), TypeRole::LabelLarge)
-                            .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                            .child(result_count),
-                    ),
+                    .child(sort_popup)
+                    .child(view_popup),
             );
 
         // Shared notice banner helper (also used on Home); success notices
@@ -2226,7 +2294,6 @@ impl JavaClientView {
         content = content.child(notice_slot);
         content = content.child(self.render_discover_list(
             now_ms,
-            items,
             loading,
             &query,
             source,
@@ -2254,8 +2321,8 @@ impl JavaClientView {
                             .opacity((0.35 + 0.65 * p).clamp(0.0, 1.0))
                             .child(header),
                     )
+                    .child(search_row)
                     .child(tabs_shelf)
-                    .child(search_field)
                     .child(controls)
                     .child(content),
             )

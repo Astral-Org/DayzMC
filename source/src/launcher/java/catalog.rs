@@ -447,7 +447,9 @@ fn client() -> Result<reqwest::Client> {
 /// lookup during the first Discover paint).
 static ICONS_DIR_INIT: Once = Once::new();
 
-/// Deterministic cache path for a remote project icon URL.
+/// Deterministic cache path for a remote project icon URL. GIF icons are
+/// always stored as a static first-frame PNG (see `download_icon_blocking`),
+/// so their cache path uses the `.png` extension.
 pub fn icon_cache_path(url: &str) -> Result<PathBuf> {
     let mut hasher = DefaultHasher::new();
     url.hash(&mut hasher);
@@ -467,6 +469,11 @@ pub fn icon_cache_path(url: &str) -> Result<PathBuf> {
             )
         })
         .unwrap_or("png");
+    let ext = if ext.eq_ignore_ascii_case("gif") {
+        "png"
+    } else {
+        ext
+    };
     Ok(dir.join(format!("{hash:016x}.{ext}")))
 }
 
@@ -478,6 +485,28 @@ pub fn cached_icon_path_if_exists(url: &str) -> Option<PathBuf> {
         Ok(m) if m.is_file() && m.len() > 0 => Some(path),
         _ => None,
     }
+}
+
+/// Decode only the first frame of an animated image (GIF) and re-encode it
+/// as a static PNG, so animated avatars cannot force continuous repaints
+/// (SUPER CHECK: element-heavy pages must not render what the user does not
+/// need to see).
+fn decode_first_frame_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    use image::AnimationDecoder;
+    use std::io::Cursor;
+
+    let decoder =
+        image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
+    let mut frames = decoder.into_frames();
+    let first = frames
+        .next()
+        .ok_or_else(|| "gif has no frames".to_string())?
+        .map_err(|e| e.to_string())?;
+    let img = image::DynamicImage::ImageRgba8(first.into_buffer());
+    let mut png = Vec::new();
+    image::DynamicImage::write_to(&img, Cursor::new(&mut png), image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    Ok(png)
 }
 
 /// Download a remote icon into the local cache (blocking; call from a worker thread).
@@ -507,6 +536,26 @@ pub fn download_icon_blocking(url: &str) -> Result<PathBuf, String> {
     if bytes.is_empty() {
         return Err("empty icon body".into());
     }
+    // Animated GIFs are pinned to their first frame; the cache path already
+    // says `.png` for gif URLs.
+    let is_gif = url
+        .split('?')
+        .next()
+        .and_then(|p| p.rsplit('.').next())
+        .map(|e| e.eq_ignore_ascii_case("gif"))
+        .unwrap_or(false)
+        || (bytes.len() > 3 && &bytes[..3] == b"GIF");
+    let bytes: Vec<u8> = if is_gif {
+        match decode_first_frame_png(&bytes) {
+            Ok(png) => png,
+            Err(err) => {
+                tracing::debug!("Skipping animated icon {url}: {err}");
+                return Err(format!("unsupported animated icon: {err}"));
+            }
+        }
+    } else {
+        bytes.to_vec()
+    };
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
@@ -567,7 +616,7 @@ fn run_modrinth(kind: CatalogKind) -> Result<FetchOutcome, String> {
             &client,
             "https://api.modrinth.com/v2/search",
             &[
-                ("limit", "24".to_string()),
+                ("limit", "100".to_string()),
                 ("index", "downloads".to_string()),
                 (
                     "facets",
@@ -604,7 +653,7 @@ fn run_curseforge(kind: CatalogKind) -> Result<FetchOutcome, String> {
                 ("classId", class_id.to_string()),
                 ("sortField", "2".to_string()),
                 ("sortOrder", "desc".to_string()),
-                ("pageSize", "24".to_string()),
+                ("pageSize", "50".to_string()),
             ],
         )
         .await

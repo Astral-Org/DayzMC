@@ -1357,7 +1357,7 @@ impl JavaClientView {
                     .gap(rem(8.0))
                     .pb(rem(4.0));
                 for (index, item) in results.into_iter().enumerate() {
-                    let (raw_p, eased_p) = self.content_anim_progress(now, index);
+                    let (raw_p, _eased_p) = self.content_anim_progress(now, index);
                     let item_for_click = Rc::clone(&item);
                     let view_item = view.clone();
                     let icon_el = if let Some(path) = item
