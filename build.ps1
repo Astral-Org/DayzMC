@@ -1,4 +1,4 @@
-# DayzMC build script (PowerShell — Windows / Linux / macOS hosts).
+# FolaMC build script (PowerShell — Windows / Linux / macOS hosts).
 #
 # Prompts for the targets to build:
 #
@@ -10,29 +10,33 @@
 #
 # Outputs live OUTSIDE src/, in the repository root's Build/ folder:
 #
-#   Build/windows/bin/dayzmc.exe
-#   Build/linux/bin/dayzmc            (+ DayzMC-<arch>.AppImage)
-#   Build/macos/bin/dayzmc
-#   Build/android/aarch64/apk/meridian-*-arm64-v8a.apk
+#   Build/windows/bin/folamc.exe
+#   Build/linux/bin/folamc            (+ FolaMC-<arch>.AppImage)
+#   Build/macos/bin/folamc
+#   Build/android/<abi>/libdayzmc_mobile_java.a
 #
 # Non-interactive use (the same picker, pre-answered):
 #
-#   $env:DAYZMC_TARGETS = "0 1 3"; $env:DAYZMC_ENGINE = "0"; .\build.ps1
+#   $env:FOLAMC_TARGETS = "0 1 3"; .\build.ps1   (DAYZMC_TARGETS still works)
 #
-# Windows hosts: build.bat runs this file for you. The Horizon engine and
-# the Linux AppImage are built through bash (WSL / Git Bash) when available.
-#
-# Requirements: Rust (rustup), and for Android: ANDROID_HOME (platform 36,
-# build-tools 36.0.0, NDK 28.2.13676358) — see src/android/lib/apk/README.md.
+# Requirements: Rust (rustup). Nothing else — the Android target is pure
+# cargo. Windows hosts: build.bat runs this file for you; the Linux
+# AppImage is built through bash (WSL / Git Bash) when available.
 
 $ErrorActionPreference = 'Stop'
 $Root = $PSScriptRoot
 Set-Location $Root
 
-$BinName   = 'dayzmc'
+$BinName   = 'folamc'
 $CrateBin  = 'dayz-horizon-m3'
-$ApkProfile = if ($env:APK_PROFILE) { $env:APK_PROFILE } else { 'fast' }
-$OsNames    = @('windows', 'linux', 'macos', 'android')
+$OsNames   = @('windows', 'linux', 'macos', 'android')
+# Android ABIs to build for (rust target triples). Override with
+# $env:FOLAMC_ANDROID_ABIS = "aarch64-linux-android armv7-linux-androideabi"
+$AndroidAbis = if ($env:FOLAMC_ANDROID_ABIS) {
+    $env:FOLAMC_ANDROID_ABIS -split '[,\s]+' | Where-Object { $_ }
+} else {
+    @('aarch64-linux-android')
+}
 
 # rustup's default install location, when cargo is not on PATH.
 if (-not (Get-Command cargo -ErrorAction SilentlyContinue) -and
@@ -74,11 +78,15 @@ function Add-Unique($List, [string]$Name) {
 function Pick-Targets {
     $targets = New-Object 'System.Collections.Generic.List[string]'
 
-    if ($env:DAYZMC_TARGETS) {
+    $answer = $null
+    if ($env:FOLAMC_TARGETS) {
+        $answer = $env:FOLAMC_TARGETS
+    }
+    elseif ($env:DAYZMC_TARGETS) {
         $answer = $env:DAYZMC_TARGETS
     }
-    else {
-        Say 'DayzMC build'
+    if (-not $answer) {
+        Say 'FolaMC build'
         Say ''
         Say 'Build for (0 Windows, 1 Linux, 2 MacOS, 3 Android)'
         $answer = Read-Host '>'
@@ -104,24 +112,6 @@ function Pick-Targets {
     }
 
     $script:Targets = $targets
-
-    # Optional: also build the Horizon engine for desktop targets.
-    $script:BuildEngine = $false
-    $hasDesktop = $false
-    foreach ($t in $targets) { if ($t -ne 'android') { $hasDesktop = $true } }
-    if ($hasDesktop) {
-        if ($env:DAYZMC_ENGINE) {
-            if (@('1', 'y', 'Y', 'yes', 'YES') -contains $env:DAYZMC_ENGINE) {
-                $script:BuildEngine = $true
-            }
-        }
-        else {
-            $yn = Read-Host 'Also build the Horizon engine (the desktop Rust mode)? (y/N)'
-            if (@('y', 'Y', 'yes', 'YES', 'Yes') -contains $yn) {
-                $script:BuildEngine = $true
-            }
-        }
-    }
 }
 
 # ---------------------------------------------------------------------------
@@ -176,40 +166,16 @@ function Build-Launcher([string]$Os) {
     return $true
 }
 
-function Build-Engine([string]$Os) {
-    $bash = Get-Command bash -ErrorAction SilentlyContinue
-    if (-not $bash) {
-        Note 'engine: bash not found (use WSL / Git Bash) — skipped'
-        return $false
-    }
-    if (-not (Get-Command python3 -ErrorAction SilentlyContinue)) {
-        Note 'engine: python3 not found — skipped'
-        return $false
-    }
-
-    Say '==> Horizon engine: Horizon/ci/build-desktop.sh release'
-    & bash (Join-Path $Root 'Horizon/ci/build-desktop.sh') release
-    if ($LASTEXITCODE -ne 0) {
-        Note 'engine build failed — the launcher still builds fine without it'
-        return $false
-    }
-
-    $ext = if ($Os -eq 'windows') { '.exe' } else { '' }
-    $client = Join-Path $Root "Horizon/dist/horizon-client$ext"
-    if (Test-Path $client) {
-        $outdir = Join-Path $Root "Build/$Os/bin"
-        New-Item -ItemType Directory -Force -Path $outdir | Out-Null
-        Copy-Item $client $outdir -Force
-        Say "    -> Build/$Os/bin/horizon-client$ext"
-    }
-    return $true
-}
-
 # ---------------------------------------------------------------------------
 # Linux AppImage
 # ---------------------------------------------------------------------------
 
 function Build-AppImage {
+    $bash = Get-Command bash -ErrorAction SilentlyContinue
+    if (-not $bash) {
+        Note 'appimage: bash not found (use WSL / Git Bash) — skipped'
+        return $false
+    }
     $arch = 'unknown'
     switch ("$(uname -m 2>$null)") {
         'x86_64'  { $arch = 'x86_64' }
@@ -217,7 +183,7 @@ function Build-AppImage {
         default  { $arch = "$(uname -m)" }
     }
 
-    $appdir = Join-Path $Root 'Build/.appimage/DayzMC.AppDir'
+    $appdir = Join-Path $Root 'Build/.appimage/FolaMC.AppDir'
     if (Test-Path $appdir) { Remove-Item -Recurse -Force $appdir }
     $dirs = @(
         (Join-Path $appdir 'usr/bin'),
@@ -233,16 +199,16 @@ function Build-AppImage {
     $desktop = @"
 [Desktop Entry]
 Type=Application
-Name=DayzMC
+Name=FolaMC
 Comment=A modern, high-performance Rust and Java Minecraft Launcher crafted with Material You (Material UI 3) design.
-Exec=dayzmc
-Icon=dayzmc
+Exec=folamc
+Icon=folamc
 Terminal=false
 Categories=Game;
 "@
     Set-Content -Path (Join-Path $appdir "$BinName.desktop") -Value $desktop
 
-    $appRun = '#!/bin/sh' + "`n" + 'exec "$(dirname "$0")/usr/bin/dayzmc" "$@"' + "`n"
+    $appRun = '#!/bin/sh' + "`n" + 'exec "$(dirname "$0")/usr/bin/folamc" "$@"' + "`n"
     Set-Content -Path (Join-Path $appdir 'AppRun') -Value $appRun
     & chmod +x (Join-Path $appdir 'AppRun')
 
@@ -269,79 +235,56 @@ Categories=Game;
         }
     }
 
-    $out = Join-Path $Root "Build/linux/bin/DayzMC-$arch.AppImage"
+    $out = Join-Path $Root "Build/linux/bin/FolaMC-$arch.AppImage"
     & $extracted $appdir $out
     if ($LASTEXITCODE -ne 0) {
         Note 'appimage: appimagetool failed — skipped'
         return $false
     }
-    Say "    -> Build/linux/bin/DayzMC-$arch.AppImage"
+    Say "    -> Build/linux/bin/FolaMC-$arch.AppImage"
     return $true
 }
 
 # ---------------------------------------------------------------------------
-# Android (the Horizon engine APK, built through the shared packaging
-# library at src/android/lib/apk — the same flow the repo always used)
+# Android — the FolaMC launcher only, with nothing but cargo.
+#
+# The launcher's desktop UI (gpui) is desktop/web-only, so this target
+# builds the launcher's Android side: the dayzmc-mobile-java runtime
+# library (src/android/lib/mobile-java) for every requested ABI. The crate
+# is deliberately dependency-free, so plain `cargo build` cross-compiles
+# with NO Android SDK, NO JDK, NO aapt2/d8 — only `rustup target add`.
+# Artifacts: Build/android/<abi>/libdayzmc_mobile_java.{a,rlib}
 # ---------------------------------------------------------------------------
 
 function Build-Android {
-    if (-not $env:ANDROID_HOME) {
-        Note 'android: set ANDROID_HOME (platform 36, build-tools 36.0.0, NDK 28.2.13676358; see src/android/lib/apk/README.md) — skipped'
-        return $false
-    }
-
-    # All rust code stays functional: the mobile-java android library is
-    # checked for the device architecture too (best effort).
-    $mobileJava = Join-Path $Root 'src/android/lib/mobile-java'
-    & rustup target add aarch64-linux-android *> $null
-    Push-Location $mobileJava
-    try {
-        & cargo check --target aarch64-linux-android --quiet
-        if ($LASTEXITCODE -eq 0) {
-            Say '==> mobile-java library: cargo check (aarch64-linux-android) OK'
-        } else {
-            Note 'mobile-java check for aarch64-linux-android skipped/failed — continuing'
-        }
-    }
-    finally { Pop-Location }
-
-    if ($HostOs -eq 'windows') {
-        # The Windows APK build is the packaging library's own script.
-        $buildApk = Join-Path $Root 'src/android/lib/apk/Build-Apk.ps1'
-        if ($PSVersionTable.PSVersion.Major -ge 7) {
-            & $buildApk -Profile $ApkProfile
-        }
-        else {
-            $pwsh = Get-Command pwsh -ErrorAction SilentlyContinue
-            if ($pwsh) {
-                & pwsh -NoProfile -File $buildApk -Profile $ApkProfile
-            }
-            else {
-                Note 'android: Build-Apk.ps1 needs PowerShell 7+ (pwsh) — https://aka.ms/pscore — skipped'
+    foreach ($abi in $AndroidAbis) {
+        & rustup target add $abi *> $null
+        Say "==> android: cargo build --target $abi --release (dayzmc-mobile-java)"
+        $mobileJava = Join-Path $Root 'src/android/lib/mobile-java'
+        Push-Location $mobileJava
+        try {
+            & cargo build --target $abi --release
+            if ($LASTEXITCODE -ne 0) {
+                Note "android: build failed for $abi"
                 return $false
             }
         }
-    }
-    else {
-        Say "==> Horizon APK: Horizon/ci/build-apk.sh $ApkProfile"
-        & bash (Join-Path $Root 'Horizon/ci/build-apk.sh') $ApkProfile
-    }
-    if ($LASTEXITCODE -ne 0) {
-        Note 'android: APK build failed'
-        return $false
-    }
+        finally { Pop-Location }
 
-    $apkDir = Join-Path $Root 'Horizon/source/target/android'
-    $apk = Get-ChildItem -Path $apkDir -Filter 'meridian-*-arm64-v8a.apk' |
-           Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if (-not $apk) {
-        Note 'android: APK not found after build'
-        return $false
+        $outdir = Join-Path $Root "Build/android/$abi"
+        New-Item -ItemType Directory -Force -Path $outdir | Out-Null
+        $artifacts = Get-ChildItem (Join-Path $mobileJava "target/$abi/release/*") `
+            -Include 'libdayzmc_mobile_java.a', 'libdayzmc_mobile_java.rlib' `
+            -File -ErrorAction SilentlyContinue
+        if (-not $artifacts) {
+            Note "android: no library artifacts for $abi"
+            return $false
+        }
+        foreach ($artifact in $artifacts) {
+            Copy-Item $artifact.FullName $outdir -Force
+            Say "    -> Build/android/$abi/$($artifact.Name)"
+        }
     }
-    $outdir = Join-Path $Root 'Build/android/aarch64/apk'
-    New-Item -ItemType Directory -Force -Path $outdir | Out-Null
-    Copy-Item $apk.FullName $outdir -Force
-    Say "    -> Build/android/aarch64/apk/$($apk.Name)"
     return $true
 }
 
@@ -360,7 +303,6 @@ foreach ($target in $Targets) {
     }
 
     if (Build-Launcher $target) {
-        if ($BuildEngine -and -not (Build-Engine $target)) { }
         if ($target -eq 'linux' -and -not (Build-AppImage)) {
             $Failed.Add('linux appimage') | Out-Null
         }
@@ -371,7 +313,7 @@ foreach ($target in $Targets) {
 }
 
 Say ''
-Say '================ DayzMC build summary ================'
+Say '================ FolaMC build summary ================'
 foreach ($target in $Targets) {
     $ext = if ($target -eq 'windows') { '.exe' } else { '' }
     $bin = Join-Path $Root "Build/$target/bin/$BinName$ext"
@@ -382,7 +324,7 @@ foreach ($target in $Targets) {
         Say "  ${target}: SKIPPED/FAILED"
     }
     if ($target -eq 'linux') {
-        $images = Get-ChildItem (Join-Path $Root 'Build/linux/bin') -Filter 'DayzMC-*.AppImage' -ErrorAction SilentlyContinue
+        $images = Get-ChildItem (Join-Path $Root 'Build/linux/bin') -Filter 'FolaMC-*.AppImage' -ErrorAction SilentlyContinue
         if ($images) {
             foreach ($i in $images) { Say "  appimage: $($i.Name)" }
         }
@@ -391,9 +333,9 @@ foreach ($target in $Targets) {
         }
     }
     if ($target -eq 'android') {
-        $apks = Get-ChildItem (Join-Path $Root 'Build/android') -Recurse -Filter '*.apk' -ErrorAction SilentlyContinue
-        if ($apks) {
-            foreach ($a in $apks) { Say "  android: $($a.FullName.Substring($Root.Length + 1))" }
+        $libs = Get-ChildItem (Join-Path $Root 'Build/android') -Recurse -Filter '*.a' -ErrorAction SilentlyContinue
+        if ($libs) {
+            foreach ($l in $libs) { Say "  android: $($l.FullName.Substring($Root.Length + 1))" }
         }
         else {
             Say '  android: SKIPPED/FAILED'

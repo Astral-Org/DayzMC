@@ -23,7 +23,8 @@
 | Feature | Description |
 | :--- | :--- |
 | **Material UI 3 Design** | Clean, adaptive, and responsive interface following Material You guidelines. |
-| **Dual Rust & Java Modes** | Switch seamlessly between native Rust-based Minecraft and traditional Java Edition in one launcher. |
+| **Java Edition First** | Instances, loaders, Modrinth + CurseForge discovery, skins and accounts for Minecraft: Java Edition. |
+| **Rust Mode Ready** | The launcher can store a Rust-engine choice; the engine itself ships as a separate project. |
 
 ---
 
@@ -60,8 +61,7 @@ Build for (0 Windows, 1 Linux, 2 MacOS, 3 Android)
 ```
 
 Separate numbers with spaces — e.g. `0 1 3` builds Windows + Linux + Android
-and skips 2 (macOS). On desktop targets the script also asks whether to build
-the Horizon engine (the Rust mode).
+and skips 2 (macOS).
 
 | Script | Host |
 | :--- | :--- |
@@ -71,19 +71,19 @@ the Horizon engine (the Rust mode).
 
 Outputs land in `Build/` (outside `src/`):
 
-```
+```none
 Build/
-├── windows/bin/FolaMC.exe
-├── linux/bin/FolaMC            # the binary
+├── windows/bin/folamc.exe
+├── linux/bin/folamc            # the binary
 ├── linux/bin/FolaMC-<arch>.AppImage
-├── macos/bin/FolaMC
-└── android/aarch64/apk/*.apk   # the Horizon engine APK
+├── macos/bin/folamc
+└── android/<abi>/libdayzmc_mobile_java.a   # the launcher's Android runtime library
 ```
 
 Non-interactive (same picker, pre-answered):
 
 ```bash
-FolaMC_TARGETS="0 1 3" FolaMC_ENGINE=1 ./build.sh
+FOLAMC_TARGETS="0 1 3" ./build.sh
 ```
 
 ### Build — by hand
@@ -97,32 +97,24 @@ cd FolaMC
 cargo run --release
 ```
 
-### Build the Horizon engine (the Rust mode)
+### Build the Android target
+
+The Android target needs **nothing but Rust** — no Android SDK, no JDK, no
+aapt2/d8. It builds the launcher's Android runtime library
+([`src/android/lib/mobile-java`](src/android/README.md)) with plain cargo:
 
 ```bash
-# One-time: the engine builds the wasm std from the Rust source distribution
-rustup component add rust-src
+FOLAMC_TARGETS=3 ./build.sh
+# -> Build/android/aarch64-linux-android/libdayzmc_mobile_java.a
 
-# Build the desktop client
-cd Horizon
-./ci/build-desktop.sh fast          # -> dist/horizon-client
-./ci/build-desktop.sh release       # optimized build
+# More ABIs:
+FOLAMC_ANDROID_ABIS="aarch64-linux-android armv7-linux-androideabi" ./build.sh
 ```
 
-The launcher picks a built client up automatically — launch it from the
-**Horizon engine** card on the launcher's Home page, or via Engine Select →
-*Choose Rust*. (`build.sh` / `build.ps1` can build the engine for you when
-you answer **y** to the engine question.)
-
-### Build the Android APK
-
-The APK is the Horizon engine packaged through the repo's android library
-at `src/android/lib/apk/` — see [`src/android/README.md`](src/android/README.md):
-
-```bash
-Horizon/ci/build-apk.sh fast        # Linux (or run ./build.sh and pick 3)
-pwsh -File src/android/lib/apk/Build-Apk.ps1 -Profile fast   # Windows
-```
+The desktop launcher UI itself cannot be an APK: its UI framework
+(gpui-kit) ships Linux/macOS/Windows/Web backends only. See
+[`src/android/README.md`](src/android/README.md) for what the Android target
+produces and why.
 
 ---
 
@@ -140,11 +132,8 @@ FolaMC/
 │   │   ├── loginscreen/  modeselect/  javaclient/  javasidemenu/
 │   │   ├── m3pill/  splitpill/  assets/
 │   │   └── …
-│   └── android/lib/                   # ALL android libraries for the APK build
-│       ├── apk/                       # manifest, java bridge, res, packaging scripts
-│       └── mobile-java/                # FolaMC-mobile-java (JVM-on-Android crate)
+│   └── android/lib/mobile-java/       # the launcher's Android runtime library
 ├── Build/                             # build-script output (gitignored)
-├── Horizon/                           # the Horizon engine — Rust Minecraft
 ├── Docs/                              # internal reference docs
 ├── dplan/                             # implementation plan records
 ├── assets/                            # banner and README images
@@ -152,7 +141,8 @@ FolaMC/
 └── README.md
 ```
 
-The Android port of this launcher lives in the
+This repository is the launcher only — the Rust engine ships as a separate
+project. The Android UI port of this launcher lives in the
 [Astral-Ports](https://github.com/Fola-Org/Astral-Ports) repository.
 
 ---

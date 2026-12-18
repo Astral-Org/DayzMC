@@ -14,6 +14,9 @@ publish = false
 
 [lib]
 path = "src/lib.rs"
+# rlib for `cargo check` everywhere + staticlib so an Android app (the future
+# launcher APK) can link the runtime library straight from this build.
+crate-type = ["rlib", "staticlib"]
 
 # Standalone crate: it is NOT part of the launcher's workspace (the root
 # Cargo.toml also excludes it) — it builds on its own, including under the
