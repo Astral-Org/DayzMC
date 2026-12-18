@@ -360,9 +360,12 @@ pub struct JavaClientView {
     entrance_footer: M3Motion,
 }
 
-/// One Discover catalog card (redesigned): fixed height so the virtualized
-/// `uniform_list` keeps every row uniform; icon paths and display labels are
-/// precomputed in the row model, so this is pure presentation.
+/// One Discover catalog card: a strict grid so every row in the virtualized
+/// list aligns pixel-identically (picture 1's placement pass). Three pinned
+/// regions — 64px icon, a middle column whose title baseline and meta line
+/// sit at fixed distances from the card's top and bottom, and a 140px action
+/// column whose Install button can never shift between cards (the source
+/// label is truncated to a single line, so the group height is constant).
 fn catalog_card(row: &CatalogRowVm, index: usize, view: WeakEntity<JavaClientView>) -> AnyElement {
     let item = Rc::clone(&row.item);
     let item_for_click = Rc::clone(&row.item);
@@ -404,15 +407,21 @@ fn catalog_card(row: &CatalogRowVm, index: usize, view: WeakEntity<JavaClientVie
         .flex_shrink_0()
         .child(icon);
 
+    // Title line: fixed height + capped author so long names can never push
+    // content past the column (they truncate to one line instead).
     let title_row = div()
         .flex()
         .flex_row()
         .items_baseline()
         .gap(rem(8.0))
         .min_w_0()
+        .h(px(24.0))
+        .overflow_hidden()
         .child(
             m3_type(div(), TypeRole::TitleMedium)
                 .text_color(color(ColorRole::ON_SURFACE))
+                .min_w_0()
+                .flex_grow(1.0)
                 .truncate()
                 .child(row.title.clone()),
         )
@@ -420,22 +429,25 @@ fn catalog_card(row: &CatalogRowVm, index: usize, view: WeakEntity<JavaClientVie
             m3_type(div(), TypeRole::BodySmall)
                 .text_color(color(ColorRole::ON_SURFACE_VARIANT))
                 .flex_shrink_0()
+                .max_w(px(140.0))
                 .truncate()
                 .child(row.author_label.clone()),
         );
 
     // Right column: the action plus a quiet "where from" label — like the
     // amount column in a payments list, always the same width and right
-    // edge so every card aligns (Nexus-style, m3/5).
+    // edge so every card aligns. The label is truncated to ONE line so the
+    // group height never changes between rows (the picture-1 bug: wrapped
+    // labels shifted the Install button off the shared axis).
     let right_col = div()
         .flex()
         .flex_col()
         .items_end()
         .justify_center()
-        .gap(px(8.0))
+        .gap(px(10.0))
         // Fixed width so Install buttons and the source label align across
         // all cards regardless of text width.
-        .w(px(132.0))
+        .w(px(140.0))
         .flex_shrink_0()
         .child(
             // perf/2: short stable element ids instead of long format!
@@ -454,6 +466,8 @@ fn catalog_card(row: &CatalogRowVm, index: usize, view: WeakEntity<JavaClientVie
         .child(
             m3_type(div(), TypeRole::LabelSmall)
                 .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                .max_w(px(140.0))
+                .truncate()
                 .child(format!(
                     "{} · {}",
                     item.source.label(),
@@ -553,8 +567,12 @@ fn catalog_card(row: &CatalogRowVm, index: usize, view: WeakEntity<JavaClientVie
                         .h_full()
                         .flex()
                         .flex_col()
-                        .justify_center()
                         .gap(px(5.0))
+                        // Strict vertical grid: title at a fixed 24px line,
+                        // description on a fixed 2-line block, then a flex
+                        // spacer so the meta line is pinned to the exact
+                        // bottom of the column in EVERY card — the baselines
+                        // can no longer drift between rows (picture 1).
                         .child(title_row)
                         .child(
                             m3_type(div(), TypeRole::BodyMedium)
@@ -563,6 +581,7 @@ fn catalog_card(row: &CatalogRowVm, index: usize, view: WeakEntity<JavaClientVie
                                 .h(px(40.0))
                                 .child(row.description.clone()),
                         )
+                        .child(div().flex_1())
                         .child(
                             div()
                                 .h(px(24.0))
