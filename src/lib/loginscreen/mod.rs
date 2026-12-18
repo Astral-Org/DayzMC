@@ -277,13 +277,13 @@ impl LoginView {
                 div()
                     .text_size(px(14.0))
                     .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                    .child("Horizon needs a Microsoft account that owns Minecraft: Java Edition, like other launchers."),
+                    .child("FolaMC needs a Microsoft account that owns Minecraft: Java Edition, like other launchers."),
             )
             .child(
                 div()
                     .text_size(px(14.0))
                     .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                    .child("No Minecraft install needed: Horizon downloads it from Mojang for your account."),
+                    .child("No Minecraft install needed: FolaMC downloads it from Mojang for your account."),
             )
             .child(
                 div()

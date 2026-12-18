@@ -1,6 +1,6 @@
-# DazyMC Documentation
+# FolaMC Documentation
 
-Internal reference docs for the DazyMC launcher.
+Internal reference docs for the FolaMC launcher.
 
 ## Index
 

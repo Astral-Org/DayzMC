@@ -2,7 +2,7 @@
 // src/lib/ is the shared-component tree; the `special_module_name` lint
 // dislikes a module named `lib` (clashes with a library target's lib.rs).
 #![allow(special_module_name)]
-//! DazyMC launcher entry point.
+//! FolaMC launcher entry point.
 //!
 //! Log format: `[HH:MM:SS] [LEVEL] [module] : message`
 //!
@@ -27,6 +27,7 @@ mod app;
 mod launcher;
 mod lib;
 mod ui;
+mod version;
 
 /// Structured log formatter: `[HH:MM:SS] [LEVEL] [process] : message`
 struct LauncherFormat;
@@ -112,7 +113,10 @@ fn main() -> Result<()> {
         )
         .init();
 
-    tracing::info!("Starting DazyMC launcher v{}", env!("CARGO_PKG_VERSION"));
+    tracing::info!(
+        "Starting FolaMC launcher v{}",
+        version::version()
+    );
     tracing::debug!("Log filter active: {}", filter);
 
     // Ensure the dayz-mc data folder tree exists before UI starts.

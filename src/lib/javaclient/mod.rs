@@ -1132,6 +1132,9 @@ impl JavaClientView {
     }
 
     fn render_topbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        // Brand: icon + name + mode chip + the running version (ENV
+        // override FOLAMC_VERSION, default from src/version.rs).
+        let version = crate::version::version();
         let brand = div()
             .flex()
             .flex_row()
@@ -1141,7 +1144,7 @@ impl JavaClientView {
             .child(
                 m3_type(div(), TypeRole::TitleLarge)
                     .text_color(color(ColorRole::ON_SURFACE))
-                    .child("DayzMC"),
+                    .child("FolaMC"),
             )
             .child(
                 div()
@@ -1154,6 +1157,11 @@ impl JavaClientView {
                             .text_color(color(ColorRole::ON_SECONDARY_CONTAINER))
                             .child("Java"),
                     ),
+            )
+            .child(
+                m3_type(div(), TypeRole::LabelMedium)
+                    .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                    .child(format!("v{version}")),
             );
 
         TopAppBar::new("java-top-bar", TopAppBarVariant::Small)
@@ -1509,7 +1517,7 @@ impl JavaClientView {
             .child(
                 m3_type(div(), TypeRole::HeadlineMedium)
                     .text_color(color(ColorRole::ON_SURFACE))
-                    .child("Welcome to DayzMC"),
+                    .child("Welcome to FolaMC"),
             )
             .child(div().h(rem(6.0)))
             .child(

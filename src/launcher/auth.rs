@@ -242,7 +242,7 @@ pub async fn get_minecraft_profile(mc_access_token: &str) -> Result<MinecraftPro
     Ok(profile)
 }
 
-/// Returns the platform-specific data directory for Horizon Launcher,
+/// Returns the platform-specific data directory for the FolaMC launcher,
 /// creating it if it does not exist.
 pub fn data_dir() -> Result<std::path::PathBuf> {
     crate::launcher::data::data_dir()
