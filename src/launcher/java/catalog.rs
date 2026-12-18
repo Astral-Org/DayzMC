@@ -601,6 +601,20 @@ fn client() -> Result<reqwest::Client> {
         .context("building HTTP client")
 }
 
+/// The cached Mojang version manifest as raw JSON — the full manifest,
+/// including every version's package URL — when a fetch or a previous run
+/// has provided one. The Minecraft-installation settings page reads it to
+/// resolve client-jar downloads (see `launcher::downloads`).
+pub fn cached_manifest_value() -> Option<Value> {
+    read_json(MINECRAFT_FILE)
+}
+
+/// The shared HTTP client (22s timeout, launcher user agent) for modules
+/// that download on their own (e.g. `launcher::downloads`).
+pub(crate) fn http_client() -> Result<reqwest::Client> {
+    client()
+}
+
 /// perf/3: the icons directory is created once per process instead of on
 /// every `icon_cache_path` call (which used to mean a mkdir syscall per icon
 /// lookup during the first Discover paint).

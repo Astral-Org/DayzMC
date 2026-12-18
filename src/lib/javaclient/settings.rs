@@ -16,6 +16,8 @@
 use super::*;
 use crate::launcher::config;
 use crate::launcher::data::LauncherSettings;
+use crate::launcher::downloads;
+use gpui_kit::base::slider::{SliderEvent, SliderState};
 use gpui_kit_material::color::Scheme;
 use gpui_kit_material::theme;
 use std::path::Path;
@@ -28,14 +30,17 @@ pub(super) const SECTION_LAUNCH: usize = 2;
 pub(super) const SECTION_ADVANCED: usize = 3;
 pub(super) const SECTION_RESOURCES: usize = 4;
 pub(super) const SECTION_TROUBLESHOOT: usize = 5;
+pub(super) const SECTION_JAVA_INSTALL: usize = 6;
+pub(super) const SECTION_MINECRAFT: usize = 7;
+pub(super) const SECTION_JAVA_OPTIONS: usize = 8;
 /// The highest section id currently shipped (used to clamp deep links).
-pub(super) const SECTION_MAX: usize = SECTION_TROUBLESHOOT;
+pub(super) const SECTION_MAX: usize = SECTION_JAVA_OPTIONS;
 
 /// One nav entry: (section id, label, material symbol name).
 pub(super) type SettingsNavItem = (usize, &'static str, &'static str);
 
-/// The settings navigation: three groups in the requested order. The Java and
-/// Rust groups carry their items with their own commits of this series.
+/// The settings navigation: three groups in the requested order. The Rust
+/// group carries its items with its own commit of this series.
 pub(super) const SETTINGS_NAV_GROUPS: [(&str, &[SettingsNavItem]); 3] = [
     (
         "Launcher",
@@ -48,7 +53,14 @@ pub(super) const SETTINGS_NAV_GROUPS: [(&str, &[SettingsNavItem]); 3] = [
             (SECTION_TROUBLESHOOT, "Troubleshooting", "build"),
         ],
     ),
-    ("Java settings", &[]),
+    (
+        "Java settings",
+        &[
+            (SECTION_JAVA_INSTALL, "Java installation", "coffee"),
+            (SECTION_MINECRAFT, "Minecraft installation", "deployed_code"),
+            (SECTION_JAVA_OPTIONS, "Java options", "memory"),
+        ],
+    ),
     ("Rust settings", &[]),
 ];
 
@@ -226,6 +238,27 @@ pub(super) struct SettingsState {
     pub repairing: bool,
     /// Settings-page status line (saved / cleared / error feedback).
     pub status: Option<(String, bool)>,
+
+    // ── Java settings group ────────────────────────────────────────────
+    /// Text inputs, created lazily and re-seeded from settings.json each
+    /// time the page opens.
+    pub java_path_input: Option<Entity<InputState>>,
+    pub args_input: Option<Entity<InputState>>,
+    pub wrapper_input: Option<Entity<InputState>>,
+    pub plugins_input: Option<Entity<InputState>>,
+    pub window_w_input: Option<Entity<InputState>>,
+    pub window_h_input: Option<Entity<InputState>>,
+    /// Memory sliders (min/max heap MB).
+    pub min_mem_slider: Option<Entity<SliderState>>,
+    pub max_mem_slider: Option<Entity<SliderState>>,
+    /// Last `java -version` probe: (java path, version banner).
+    pub java_probe: Option<(Option<String>, Option<String>)>,
+    pub java_probing: bool,
+    /// Downloaded client jars: (file name, bytes).
+    pub jars: Vec<(String, u64)>,
+    pub jars_scanning: bool,
+    /// Version whose client jar is downloading right now.
+    pub jar_download: Option<String>,
 }
 
 impl SettingsState {
@@ -239,7 +272,38 @@ impl SettingsState {
             cache_busy: None,
             repairing: false,
             status: None,
+            java_path_input: None,
+            args_input: None,
+            wrapper_input: None,
+            plugins_input: None,
+            window_w_input: None,
+            window_h_input: None,
+            min_mem_slider: None,
+            max_mem_slider: None,
+            java_probe: None,
+            java_probing: false,
+            jars: Vec::new(),
+            jars_scanning: false,
+            jar_download: None,
         }
+    }
+
+    /// Drop the lazily-created inputs so the next render re-seeds them from
+    /// the freshly loaded settings (called every time the page opens).
+    pub(super) fn reset_live_controls(&mut self) {
+        self.java_path_input = None;
+        self.args_input = None;
+        self.wrapper_input = None;
+        self.plugins_input = None;
+        self.window_w_input = None;
+        self.window_h_input = None;
+        self.min_mem_slider = None;
+        self.max_mem_slider = None;
+        self.java_probe = None;
+        self.java_probing = false;
+        self.jars = Vec::new();
+        self.jars_scanning = false;
+        self.jar_download = None;
     }
 }
 
@@ -416,12 +480,19 @@ impl JavaClientView {
         self.settings.section = section.min(SECTION_MAX);
         // Reload from disk so the page always edits the persisted truth.
         self.settings.data = crate::launcher::data::load_settings().unwrap_or_default();
+        self.settings.reset_live_controls();
         self.settings.storage = None;
         self.settings.status = None;
         self.settings_panel_t = M3Motion::spatial(0.0, now);
         self.settings_panel_t.set_target(1.0, now);
         if self.settings.section == SECTION_RESOURCES {
             self.start_storage_scan(cx);
+        }
+        if self.settings.section == SECTION_JAVA_INSTALL {
+            self.start_java_probe(cx);
+        }
+        if self.settings.section == SECTION_MINECRAFT {
+            self.start_jar_scan(cx);
         }
         self.note_content_changed(now);
         cx.notify();
@@ -438,6 +509,15 @@ impl JavaClientView {
             self.settings.section = section;
             if section == SECTION_RESOURCES && self.settings.storage.is_none() {
                 self.start_storage_scan(cx);
+            }
+            if section == SECTION_JAVA_INSTALL
+                && self.settings.java_probe.is_none()
+                && !self.settings.java_probing
+            {
+                self.start_java_probe(cx);
+            }
+            if section == SECTION_MINECRAFT && self.settings.jars.is_empty() {
+                self.start_jar_scan(cx);
             }
         }
         cx.notify();
@@ -571,11 +651,200 @@ impl JavaClientView {
         cx.notify();
     }
 
+    // ── Java settings actions ───────────────────────────────────────────────
+
+    /// Probe the configured / detected java runtime and capture its
+    /// `java -version` banner (background).
+    pub(super) fn start_java_probe(&mut self, cx: &mut Context<Self>) {
+        if self.settings.java_probing {
+            return;
+        }
+        self.settings.java_probing = true;
+        let custom = self.settings.data.java.java_path.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    // A configured custom path wins when it exists;
+                    // otherwise fall back to JAVA_HOME / PATH detection.
+                    let path = if !custom.is_empty()
+                        && Path::new(&custom).is_file()
+                    {
+                        Some(custom)
+                    } else {
+                        crate::launcher::deps::find_java_runtime()
+                            .map(|p| p.to_string_lossy().to_string())
+                    };
+                    let banner = path
+                        .as_deref()
+                        .and_then(|p| crate::launcher::deps::probe_java_version(Path::new(p)));
+                    (path, banner)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.settings.java_probing = false;
+                this.settings.java_probe = Some((result.0, result.1));
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// List the client jars under `launcher/assets/download` (background).
+    pub(super) fn start_jar_scan(&mut self, cx: &mut Context<Self>) {
+        self.settings.jars_scanning = true;
+        cx.spawn(async move |this, cx| {
+            let jars = cx
+                .background_executor()
+                .spawn(async move { downloads::list_client_jars() })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.settings.jars = jars;
+                this.settings.jars_scanning = false;
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Download a version's client jar into the maven layout (background).
+    pub(super) fn download_client_jar(&mut self, version: String, cx: &mut Context<Self>) {
+        if self.settings.jar_download.is_some() {
+            return;
+        }
+        self.settings.jar_download = Some(version.clone());
+        self.settings.status = Some((format!("Downloading the {version} client jar…"), false));
+        cx.spawn(async move |this, cx| {
+            let version_in = version.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    downloads::download_client_jar_blocking(&version_in)
+                        .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.settings.jar_download = None;
+                match result {
+                    Ok(dest) => {
+                        this.settings.status = Some((
+                            format!(
+                                "Client jar saved to {}",
+                                dest.display()
+                            ),
+                            false,
+                        ));
+                        this.start_jar_scan(cx);
+                    }
+                    Err(e) => {
+                        tracing::error!("Client jar download failed: {e}");
+                        this.settings.status =
+                            Some((format!("Could not download {version}: {e}"), true));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Delete a downloaded client jar (background).
+    fn delete_client_jar(&mut self, name: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let name_in = name.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    downloads::delete_client_jar(&name_in).map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(true) => {
+                        this.settings.status = Some((format!("Deleted {name}."), false));
+                        this.start_jar_scan(cx);
+                    }
+                    Ok(false) => {
+                        this.settings.status =
+                            Some((format!("{name} was not in the jar folder."), true));
+                    }
+                    Err(e) => {
+                        this.settings.status = Some((format!("Could not delete: {e}"), true));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    // ── Java settings inputs (lazily created, seeded from settings.json) ────
+
+    /// Create-or-return a settings text input that persists `value` into
+    /// `settings.json` on every change (a tiny atomic write).
+    fn ensure_settings_input(
+        slot: &mut Option<Entity<InputState>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        placeholder: &'static str,
+        seed: String,
+        apply: impl Fn(&mut JavaClientView, String, &mut Context<Self>) + 'static,
+    ) -> Entity<InputState> {
+        if slot.is_none() {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+            input.update(cx, |state, cx| {
+                state.set_value(seed, window, cx);
+            });
+            cx.observe(&input, move |this, input, cx| {
+                let value = input.read(cx).value().to_string();
+                apply(this, value, cx);
+            })
+            .detach();
+            *slot = Some(input);
+        }
+        slot.clone().unwrap()
+    }
+
+    /// Create-or-return a memory slider (256 MB steps, 256 MB..16 GB) that
+    /// persists on release.
+    fn ensure_memory_slider(
+        slot: &mut Option<Entity<SliderState>>,
+        cx: &mut Context<Self>,
+        value: f32,
+        on_release: impl Fn(&mut JavaClientView, u32, &mut Context<Self>) + 'static,
+    ) -> Entity<SliderState> {
+        if slot.is_none() {
+            let entity = cx.new(|_| {
+                SliderState::new()
+                    .min(256.)
+                    .max(16384.)
+                    .step(256.)
+                    .default_value(value)
+            });
+            cx.subscribe(&entity, move |this, _state, event: &SliderEvent, cx| {
+                if let SliderEvent::Release(v) = event {
+                    on_release(
+                        this,
+                        (v.end().round() as u32).clamp(256, 16384),
+                        cx,
+                    );
+                }
+            })
+            .detach();
+            *slot = Some(entity);
+        }
+        slot.clone().unwrap()
+    }
+
     // ── Page shell ──────────────────────────────────────────────────────────
 
     pub(super) fn render_settings(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let now = self.now_ms();
@@ -622,7 +891,7 @@ impl JavaClientView {
         let view = cx.entity().downgrade();
         let nav = self.render_settings_nav(view);
         let section = self.settings.section;
-        let content = self.render_settings_section(section, cx);
+        let content = self.render_settings_section(section, window, cx);
 
         div()
             .size_full()
@@ -695,6 +964,7 @@ impl JavaClientView {
     fn render_settings_section(
         &mut self,
         section: usize,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let title = SETTINGS_NAV_GROUPS
@@ -710,6 +980,9 @@ impl JavaClientView {
             SECTION_LAUNCH => self.render_settings_launch(cx),
             SECTION_ADVANCED => self.render_settings_advanced(cx),
             SECTION_RESOURCES => self.render_settings_resources(cx),
+            SECTION_JAVA_INSTALL => self.render_settings_java_install(window, cx),
+            SECTION_MINECRAFT => self.render_settings_minecraft_install(cx),
+            SECTION_JAVA_OPTIONS => self.render_settings_java_options(window, cx),
             _ => self.render_settings_troubleshoot(cx),
         };
 
@@ -1268,6 +1541,636 @@ impl JavaClientView {
             .child(usage_block)
             .child(clear_block)
             .child(folders_block)
+            .into_any_element()
+    }
+
+    // ── Section: Java installation ──────────────────────────────────────────
+
+    fn render_settings_java_install(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        // Detected runtime + version banner.
+        let (java_path, version_line) = match &self.settings.java_probe {
+            Some((path, banner)) => (
+                path.clone().unwrap_or_else(|| "Not found".into()),
+                banner.clone().unwrap_or_else(|| {
+                    "Found, but `java -version` did not answer.".into()
+                }),
+            ),
+            None => {
+                if self.settings.java_probing {
+                    ("Probing…".into(), "Probing…".into())
+                } else {
+                    ("Not probed yet".into(), "Press Check again".into())
+                }
+            }
+        };
+        let runtime_body = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(info_row("Detected runtime", java_path))
+            .child(info_row("Version", version_line))
+            .child(
+                div()
+                    .pt(rem(6.0))
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(rem(8.0))
+                    .child(action_button(
+                        cx,
+                        "java-set-probe",
+                        "refresh",
+                        if self.settings.java_probing {
+                            "Checking…"
+                        } else {
+                            "Check again"
+                        },
+                        |this, _ev, _window, cx| this.start_java_probe(cx),
+                    )),
+            );
+        let runtime_block = settings_block(
+            "java-set-java-runtime-block",
+            "coffee",
+            "Detected runtime",
+            "JAVA_HOME and PATH are probed; a configured custom path wins when it exists.",
+            runtime_body,
+        );
+
+        // Custom java path + auto-pick.
+        let seed = self.settings.data.java.java_path.clone();
+        let java_path_input = Self::ensure_settings_input(
+            &mut self.settings.java_path_input,
+            window,
+            cx,
+            "Path to the java executable (empty = auto-detect)",
+            seed,
+            |this, value, cx| {
+                this.settings.data.java.java_path = value;
+                this.save_settings_now(cx);
+            },
+        );
+        let path_body = div()
+            .flex()
+            .flex_col()
+            .gap(rem(10.0))
+            .child(
+                TextField::new("java-set-java-path", &java_path_input)
+                    .w_full()
+                    .variant(TextFieldVariant::Outlined)
+                    .shape(TextFieldShape::Rounded),
+            )
+            .child(switch_row(
+                cx,
+                "java-set-auto-pick",
+                "Auto-pick the detected runtime",
+                "On: JAVA_HOME / PATH is used when the custom path is empty or missing.",
+                self.settings.data.java.auto_pick_runtime,
+                |this, on, _window, cx| {
+                    this.settings.data.java.auto_pick_runtime = *on;
+                    this.save_settings_status("Java runtime preference saved.", cx);
+                },
+            ));
+        let path_block = settings_block(
+            "java-set-java-path-block",
+            "terminal",
+            "Custom java path",
+            "Point the launcher at a specific JDK/JRE (JDK 17 or 21 for modern versions).",
+            path_body,
+        );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(rem(12.0))
+            .child(runtime_block)
+            .child(path_block)
+            .into_any_element()
+    }
+
+    // ── Section: Minecraft installation ─────────────────────────────────────
+
+    fn render_settings_minecraft_install(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        // The download picker: first 30 releases from the cached manifest.
+        let releases: Vec<String> = self
+            .catalog
+            .versions
+            .iter()
+            .filter(|v| v.kind == "release")
+            .take(30)
+            .map(|v| v.id.clone())
+            .collect();
+        let downloading = self.settings.jar_download.clone();
+        let download_trigger = material_button(
+            "java-set-jar-download",
+            ButtonVariant::Tonal,
+        )
+        .button_size(ButtonSize::Small)
+        .icon(button_icon("download"))
+        .child(if let Some(v) = &downloading {
+            format!("Downloading {v}…")
+        } else {
+            "Download client jar".to_string()
+        });
+        let download_menu = MaterialMenu::new("java-set-jar-download-menu")
+            .max_height(360.0)
+            .items(releases.iter().map(|version| {
+                let view_item = cx.entity().downgrade();
+                let picked = version.clone();
+                MaterialMenuItem::new(picked.clone())
+                    .leading(button_icon("deployed_code"))
+                    .on_click(move |_, _window, cx| {
+                        let picked = picked.clone();
+                        let _ = view_item.update(cx, |this, cx| {
+                            this.download_client_jar(picked, cx);
+                        });
+                    })
+            }));
+        let download_popup =
+            MenuPopup::new("java-set-jar-download-popup", download_trigger, download_menu);
+        let no_manifest = releases.is_empty();
+
+        let jars_body = div()
+            .flex()
+            .flex_col()
+            .gap(rem(10.0))
+            .when(no_manifest, |el| {
+                el.child(
+                    m3_type(div(), TypeRole::BodySmall)
+                        .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                        .child(
+                            "No cached Mojang manifest yet — open Discover or press \
+                             Fetch again first, then the version picker fills up.",
+                        ),
+                )
+            })
+            .child(if self.settings.jars_scanning {
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(rem(8.0))
+                    .child(role_icon("sync", 18.0, ColorRole::PRIMARY))
+                    .child(
+                        m3_type(div(), TypeRole::BodyMedium)
+                            .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                            .child("Scanning the jar folder…"),
+                    )
+            } else if self.settings.jars.is_empty() {
+                div().flex().items_center().child(
+                    m3_type(div(), TypeRole::BodyMedium)
+                        .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                        .child("No client jars downloaded yet."),
+                )
+            } else {
+                let mut list = div().flex().flex_col().gap(px(6.0));
+                for (idx, (name, bytes)) in self.settings.jars.iter().enumerate() {
+                    let view_row = cx.entity().downgrade();
+                    let jar_name = name.clone();
+                    list = list.child(
+                        MaterialCard::new(
+                            format!("java-set-jar-row-{idx}"),
+                            CardVariant::Filled,
+                        )
+                        .rounded(px(14.0))
+                        .w_full()
+                        .px(rem(12.0))
+                        .py(px(8.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(rem(10.0))
+                                .child(role_icon(
+                                    "deployed_code",
+                                    18.0,
+                                    ColorRole::PRIMARY,
+                                ))
+                                .child(
+                                    m3_type(div(), TypeRole::BodyMedium)
+                                        .text_color(color(ColorRole::ON_SURFACE))
+                                        .truncate()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(name.clone()),
+                                )
+                                .child(
+                                    m3_type(div(), TypeRole::LabelMedium)
+                                        .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                                        .child(human_bytes(*bytes)),
+                                )
+                                .child(
+                                    IconButton::new(
+                                        format!("java-set-jar-delete-{idx}"),
+                                        button_icon("delete"),
+                                        "Delete jar",
+                                    )
+                                    .button_size(ButtonSize::ExtraSmall)
+                                    .on_click(move |_, _window, cx| {
+                                        let _ = view_row.update(cx, |this, cx| {
+                                            this.delete_client_jar(jar_name.clone(), cx);
+                                        });
+                                    }),
+                                ),
+                        ),
+                    );
+                }
+                list
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(rem(8.0))
+                    .child(download_popup)
+                    .child(action_button(
+                        cx,
+                        "java-set-jar-rescan",
+                        "refresh",
+                        "Rescan",
+                        |this, _ev, _window, cx| this.start_jar_scan(cx),
+                    )),
+            );
+        let jars_block = settings_block(
+            "java-set-jars-block",
+            "deployed_code",
+            "Client jars",
+            "Minecraft client jars in the MultiMC-style maven layout; instances reuse them.",
+            jars_body,
+        );
+
+        let jar_root = config::assets_download_dir()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| "unavailable".into());
+        let layout_block = settings_block(
+            "java-set-jars-layout-block",
+            "folder",
+            "Where jars are stored",
+            "For example com/mojang/minecraft/1.21.4/minecraft-1.21.4.jar under this folder.",
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(info_row("Jar folder", jar_root)),
+        );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(rem(12.0))
+            .child(jars_block)
+            .child(layout_block)
+            .into_any_element()
+    }
+
+    // ── Section: Java options ───────────────────────────────────────────────
+
+    fn render_settings_java_options(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let memory_auto = self.settings.data.java.memory_auto;
+
+        // Memory sliders (min heap / max heap).
+        let min_mem = Self::ensure_memory_slider(
+            &mut self.settings.min_mem_slider,
+            cx,
+            self.settings.data.java.min_memory_mb as f32,
+            |this, mb, cx| {
+                this.settings.data.java.min_memory_mb = mb.min(
+                    this.settings.data.java.max_memory_mb,
+                );
+                this.save_settings_now(cx);
+            },
+        );
+        let max_mem = Self::ensure_memory_slider(
+            &mut self.settings.max_mem_slider,
+            cx,
+            self.settings.data.java.max_memory_mb as f32,
+            |this, mb, cx| {
+                this.settings.data.java.max_memory_mb = mb.max(
+                    this.settings.data.java.min_memory_mb,
+                );
+                this.save_settings_now(cx);
+            },
+        );
+        let memory_body = div()
+            .flex()
+            .flex_col()
+            .gap(rem(12.0))
+            .child(switch_row(
+                cx,
+                "java-set-memory-auto",
+                "Use the Java default memory",
+                "On: the JVM sizes the heap itself. Off: the sliders below apply (-Xms/-Xmx).",
+                memory_auto,
+                |this, on, _window, cx| {
+                    this.settings.data.java.memory_auto = *on;
+                    this.save_settings_status("Memory preference saved.", cx);
+                },
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .when(!memory_auto, |el| el
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(rem(10.0))
+                                .child(
+                                    m3_type(div(), TypeRole::LabelLarge)
+                                        .text_color(color(ColorRole::ON_SURFACE))
+                                        .child("Minimum memory (-Xms)"),
+                                )
+                                .child(
+                                    m3_type(div(), TypeRole::LabelMedium)
+                                        .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                                        .child(format!(
+                                            "{} MB",
+                                            self.settings.data.java.min_memory_mb
+                                        )),
+                                ),
+                        )
+                        .child(MaterialSlider::new(&min_mem, "Minimum memory"))
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(rem(10.0))
+                                .child(
+                                    m3_type(div(), TypeRole::LabelLarge)
+                                        .text_color(color(ColorRole::ON_SURFACE))
+                                        .child("Maximum memory (-Xmx)"),
+                                )
+                                .child(
+                                    m3_type(div(), TypeRole::LabelMedium)
+                                        .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                                        .child(format!(
+                                            "{} MB",
+                                            self.settings.data.java.max_memory_mb
+                                        )),
+                                ),
+                        )
+                        .child(MaterialSlider::new(&max_mem, "Maximum memory"))),
+            );
+        let memory_block = settings_block(
+            "java-set-memory-block",
+            "memory",
+            "Memory",
+            "Heap sizes for the game JVM; 4 GB max works for most modpacks.",
+            memory_body,
+        );
+
+        // PermGen (legacy Java 8 setups).
+        let perm_gen = self.settings.data.java.perm_gen_mb;
+        let perm_label = if perm_gen == 0 {
+            "Default".to_string()
+        } else {
+            format!("{perm_gen} MB")
+        };
+        let perm_trigger = material_button("java-set-permgen", ButtonVariant::Outlined)
+            .button_size(ButtonSize::Small)
+            .child(format!("PermGen: {perm_label}"));
+        let perm_menu = MaterialMenu::new("java-set-permgen-menu").items(
+            [0u32, 128, 256, 512, 1024].iter().map(|mb| {
+                let view_item = cx.entity().downgrade();
+                let picked = *mb;
+                let label = if picked == 0 {
+                    "Default".to_string()
+                } else {
+                    format!("{picked} MB")
+                };
+                MaterialMenuItem::new(label)
+                    .selected(picked == perm_gen)
+                    .leading(button_icon("history"))
+                    .on_click(move |_, _window, cx| {
+                        let _ = view_item.update(cx, |this, cx| {
+                            this.settings.data.java.perm_gen_mb = picked;
+                            this.save_settings_status("PermGen saved.", cx);
+                        });
+                    })
+            }),
+        );
+        let perm_popup = MenuPopup::new("java-set-permgen-popup", perm_trigger, perm_menu);
+        let perm_block = settings_block(
+            "java-set-permgen-block",
+            "history",
+            "PermGen",
+            "Only for legacy Java 8 setups (-XX:PermSize); modern JVMs use the default.",
+            div().w_full().child(perm_popup),
+        );
+
+        // Window size.
+        let seed_w = self.settings.data.java.window_width.to_string();
+        let window_w_input = Self::ensure_settings_input(
+            &mut self.settings.window_w_input,
+            window,
+            cx,
+            "854",
+            seed_w,
+            |this, value, cx| {
+                if let Ok(w) = value.trim().parse::<u32>() {
+                    if w >= 1 {
+                        this.settings.data.java.window_width = w;
+                        this.save_settings_now(cx);
+                    }
+                }
+            },
+        );
+        let seed_h = self.settings.data.java.window_height.to_string();
+        let window_h_input = Self::ensure_settings_input(
+            &mut self.settings.window_h_input,
+            window,
+            cx,
+            "480",
+            seed_h,
+            |this, value, cx| {
+                if let Ok(h) = value.trim().parse::<u32>() {
+                    if h >= 1 {
+                        this.settings.data.java.window_height = h;
+                        this.save_settings_now(cx);
+                    }
+                }
+            },
+        );
+        let window_body = div()
+            .flex()
+            .flex_col()
+            .gap(rem(10.0))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .gap(rem(12.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(
+                                m3_type(div(), TypeRole::LabelLarge)
+                                    .text_color(color(ColorRole::ON_SURFACE))
+                                    .child("Window width"),
+                            )
+                            .child(
+                                TextField::new("java-set-window-w", &window_w_input)
+                                    .w_full()
+                                    .variant(TextFieldVariant::Outlined),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(
+                                m3_type(div(), TypeRole::LabelLarge)
+                                    .text_color(color(ColorRole::ON_SURFACE))
+                                    .child("Window height"),
+                            )
+                            .child(
+                                TextField::new("java-set-window-h", &window_h_input)
+                                    .w_full()
+                                    .variant(TextFieldVariant::Outlined),
+                            ),
+                    ),
+            )
+            .child(
+                m3_type(div(), TypeRole::BodySmall)
+                    .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                    .child("The default is 854×480 — Minecraft's own default."),
+            );
+        let window_block = settings_block(
+            "java-set-window-block",
+            "fullscreen",
+            "Window",
+            "The game window size on launch (fullscreen modes override it).",
+            window_body,
+        );
+
+        // Launch args, wrapper, MangoHUD, plugins.
+        let seed_args = self.settings.data.java.custom_args.clone();
+        let args_input = Self::ensure_settings_input(
+            &mut self.settings.args_input,
+            window,
+            cx,
+            "Extra JVM args, space separated",
+            seed_args,
+            |this, value, cx| {
+                this.settings.data.java.custom_args = value;
+                this.save_settings_now(cx);
+            },
+        );
+        let seed_wrapper = self.settings.data.java.launch_wrapper.clone();
+        let wrapper_input = Self::ensure_settings_input(
+            &mut self.settings.wrapper_input,
+            window,
+            cx,
+            "e.g. prime-run, gamescope --",
+            seed_wrapper,
+            |this, value, cx| {
+                this.settings.data.java.launch_wrapper = value;
+                this.save_settings_now(cx);
+            },
+        );
+        let seed_plugins = self.settings.data.java.plugins.clone();
+        let plugins_input = Self::ensure_settings_input(
+            &mut self.settings.plugins_input,
+            window,
+            cx,
+            "Plugin jars/paths, comma separated",
+            seed_plugins,
+            |this, value, cx| {
+                this.settings.data.java.plugins = value;
+                this.save_settings_now(cx);
+            },
+        );
+        let launch_body = div()
+            .flex()
+            .flex_col()
+            .gap(rem(10.0))
+            .child(
+                m3_type(div(), TypeRole::LabelLarge)
+                    .text_color(color(ColorRole::ON_SURFACE))
+                    .child("Launch args"),
+            )
+            .child(
+                TextField::new("java-set-args", &args_input)
+                    .w_full()
+                    .variant(TextFieldVariant::Outlined)
+                    .shape(TextFieldShape::Rounded),
+            )
+            .child(
+                m3_type(div(), TypeRole::LabelLarge)
+                    .text_color(color(ColorRole::ON_SURFACE))
+                    .child("Launch wrapper"),
+            )
+            .child(
+                TextField::new("java-set-wrapper", &wrapper_input)
+                    .w_full()
+                    .variant(TextFieldVariant::Outlined)
+                    .shape(TextFieldShape::Rounded),
+            )
+            .child(
+                m3_type(div(), TypeRole::BodySmall)
+                    .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                    .child("The wrapper command prefixes the java invocation on launch."),
+            )
+            .child(switch_row(
+                cx,
+                "java-set-mangohud",
+                "MangoHUD",
+                "Wrap the game in MangoHUD on Linux (needs mangohud installed).",
+                self.settings.data.java.mangohud,
+                |this, on, _window, cx| {
+                    this.settings.data.java.mangohud = *on;
+                    this.save_settings_status("MangoHUD preference saved.", cx);
+                },
+            ))
+            .child(
+                m3_type(div(), TypeRole::LabelLarge)
+                    .text_color(color(ColorRole::ON_SURFACE))
+                    .child("Plugins"),
+            )
+            .child(
+                TextField::new("java-set-plugins", &plugins_input)
+                    .w_full()
+                    .variant(TextFieldVariant::Outlined)
+                    .shape(TextFieldShape::Rounded),
+            );
+        let launch_block = settings_block(
+            "java-set-launch-args-block",
+            "tune",
+            "Launching",
+            "JVM args, the launch wrapper, MangoHUD and launch-time plugins.",
+            launch_body,
+        );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(rem(12.0))
+            .child(memory_block)
+            .child(perm_block)
+            .child(window_block)
+            .child(launch_block)
             .into_any_element()
     }
 

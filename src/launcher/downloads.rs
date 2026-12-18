@@ -1,4 +1,193 @@
-//! Downloads (placeholder).
+//! Minecraft client-jar downloads, in the MultiMC-style maven layout.
+//!
+//! `launcher/assets/download/com/mojang/minecraft/<version>/minecraft-<version>.jar`
+//!
+//! The version's package URL comes from the cached Mojang manifest
+//! (`launcher::java::catalog` caches the full manifest JSON); the version
+//! JSON then points at the client jar. Integrity is verified against the
+//! manifest's size (a mismatched file is re-downloaded), and an already
+//! complete jar is never downloaded twice.
 
-#[allow(dead_code)]
-pub fn placeholder() {}
+use anyhow::Result;
+use serde_json::Value;
+use std::path::PathBuf;
+
+use crate::launcher::config;
+use crate::launcher::java::catalog;
+
+/// One downloaded jar on disk: file name + bytes.
+pub type ClientJar = (String, u64);
+
+/// Every client jar under `launcher/assets/download` (recursive, sorted by
+/// file name). Jars other launchers dropped into the tree are listed too.
+pub fn list_client_jars() -> Vec<ClientJar> {
+    let mut out = Vec::new();
+    let Some(root) = config::assets_download_dir().ok() else {
+        return out;
+    };
+    let mut stack = vec![root];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if path.extension().and_then(|e| e.to_str()) == Some("jar") {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                out.push((name, size));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Delete a downloaded jar by file name. Returns whether the file existed.
+pub fn delete_client_jar(name: &str) -> Result<bool> {
+    // Only exact file names are accepted; the leading path can never be
+    // influenced by the caller, and `..` components are rejected outright.
+    if name.contains("..") || name.contains('/') || name.contains('\\') {
+        anyhow::bail!("invalid jar name");
+    }
+    let root = config::assets_download_dir()?;
+    let mut stack = vec![root];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if path
+                .file_name()
+                .map(|n| n == name)
+                .unwrap_or(false)
+            {
+                std::fs::remove_file(&path)?;
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// The maven path a version's client jar downloads to.
+pub fn client_jar_dest(version: &str) -> Result<PathBuf> {
+    config::maven_jar_path("com.mojang", "minecraft", version, None)
+}
+
+/// Blocking driver: resolves and downloads a version's client jar on the
+/// current thread (call from a background executor).
+pub fn download_client_jar_blocking(version: &str) -> Result<PathBuf, String> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    rt.block_on(async move { download_client_jar(version).await })
+}
+
+/// Resolve a version's client jar from the cached Mojang manifest and
+/// download it into the maven layout. An already-complete jar (size matches
+/// the manifest) is returned as-is — no re-download.
+pub async fn download_client_jar(version: &str) -> Result<PathBuf, String> {
+    let manifest = catalog::cached_manifest_value()
+        .ok_or("no cached Mojang manifest — open Discover or press Fetch again first")?;
+    let entry = manifest
+        .get("versions")
+        .and_then(|v| v.as_array())
+        .ok_or("the cached manifest is malformed")?
+        .iter()
+        .find(|v| v.get("id").and_then(|i| i.as_str()) == Some(version))
+        .ok_or_else(|| format!("version {version} is not in the manifest"))?;
+    let package_url = entry
+        .get("url")
+        .and_then(|u| u.as_str())
+        .ok_or("the manifest entry has no package URL")?;
+
+    let client = catalog::http_client().map_err(|e| e.to_string())?;
+    let detail: Value = client
+        .get(package_url)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?
+        .error_for_status()
+        .map_err(|e| e.to_string())?
+        .json()
+        .await
+        .map_err(|e| e.to_string())?;
+    let client_dl = detail
+        .pointer("/downloads/client")
+        .cloned()
+        .ok_or("the version JSON has no client download")?;
+    let jar_url = client_dl
+        .get("url")
+        .and_then(|u| u.as_str())
+        .ok_or("the client download has no URL")?
+        .to_string();
+    let expected_size = client_dl.get("size").and_then(|s| s.as_u64()).unwrap_or(0);
+
+    let dest = client_jar_dest(version).map_err(|e| e.to_string())?;
+    // Already downloaded (and complete)? Keep it.
+    if dest.is_file()
+        && (expected_size == 0
+            || std::fs::metadata(&dest)
+                .map(|m| m.len())
+                .unwrap_or(0)
+                == expected_size)
+    {
+        tracing::info!("Client jar for {version} already present: {}", dest.display());
+        return Ok(dest);
+    }
+
+    let bytes = client
+        .get(&jar_url)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?
+        .error_for_status()
+        .map_err(|e| e.to_string())?
+        .bytes()
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if expected_size > 0 && bytes.len() as u64 != expected_size {
+        return Err(format!(
+            "downloaded {} bytes but the manifest says {expected_size}",
+            bytes.len()
+        ));
+    }
+
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&dest, &bytes).map_err(|e| e.to_string())?;
+    tracing::info!(
+        "Downloaded the {version} client jar to {} ({} bytes)",
+        dest.display(),
+        bytes.len()
+    );
+    Ok(dest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jar_names_with_path_parts_are_rejected() {
+        assert!(delete_client_jar("../escape.jar").is_err());
+        assert!(delete_client_jar("a/b.jar").is_err());
+        assert!(delete_client_jar("a\\b.jar").is_err());
+    }
+}

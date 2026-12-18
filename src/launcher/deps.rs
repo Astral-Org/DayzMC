@@ -184,3 +184,19 @@ pub fn find_java_runtime() -> Option<std::path::PathBuf> {
         .map(|dir| dir.join(exe))
         .find(|candidate| candidate.is_file())
 }
+
+/// Run `<java> -version` and return the first banner line (Java prints its
+/// version banner to stderr). Used by the Java-installation settings page.
+pub fn probe_java_version(java_path: &std::path::Path) -> Option<String> {
+    let output = std::process::Command::new(java_path)
+        .arg("-version")
+        .output()
+        .ok()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let line = stderr.lines().next()?.trim().to_string();
+    if line.is_empty() {
+        None
+    } else {
+        Some(line)
+    }
+}
