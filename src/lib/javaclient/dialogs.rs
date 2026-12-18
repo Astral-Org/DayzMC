@@ -2862,6 +2862,46 @@ impl JavaClientView {
         .min_h_0()
         .pb(rem(16.0));
 
+        // m3/5 + picture 2: while the manifest is still loading (or the
+        // filters hide every row) the same flex slot shows a real loading /
+        // empty state instead of a dead black area.
+        let list_slot: AnyElement = if choices_count == 0 {
+            let (icon_name, message) = if loading_versions {
+                (
+                    "progress_activity",
+                    "Loading versions from Mojang…".to_string(),
+                )
+            } else {
+                (
+                    "search_off",
+                    "No versions match the current filters.".to_string(),
+                )
+            };
+            div()
+                .w_full()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(rem(10.0))
+                        .child(role_icon(icon_name, 32.0, ColorRole::PRIMARY))
+                        .child(
+                            m3_type(div(), TypeRole::BodyMedium)
+                                .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                                .child(message),
+                        ),
+                )
+                .into_any_element()
+        } else {
+            version_list.into_any_element()
+        };
+
         div()
             .size_full()
             .absolute()
@@ -2929,7 +2969,20 @@ impl JavaClientView {
                     .child(div().flex_1().min_w_0().child(search_field))
                     .when(is_vanilla, |el| el.child(flags_row)),
             )
-            .child(div().w_full().px(rem(24.0)).child(version_list))
+            .child(
+                // m3/5: the list needs the full flex chain — a plain block
+                // wrapper (div defaults to block layout) collapses the
+                // virtualized rows to zero height, which is why picture 2
+                // counted "105 versions" but painted nothing.
+                div()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .px(rem(24.0))
+                    .child(list_slot),
+            )
             .into_any_element()
     }
 }
