@@ -24,7 +24,6 @@
 | :--- | :--- |
 | **Material UI 3 Design** | Clean, adaptive, and responsive interface following Material You guidelines. |
 | **Dual Rust & Java Modes** | Switch seamlessly between native Rust-based Minecraft and traditional Java Edition in one launcher. |
-| **Horizon Engine In-Repo** | The Rust reimplementation of Minecraft: Java Edition is vendored in `Horizon/` — build it locally and launch it straight from the launcher's Home page. |
 
 ---
 
