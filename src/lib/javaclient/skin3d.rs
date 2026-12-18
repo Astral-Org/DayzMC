@@ -364,6 +364,20 @@ pub(super) fn render_player(
     pitch_deg: f32,
     zoom: f32,
 ) -> Arc<RenderImage> {
+    render_player_sized(skin, yaw_deg, pitch_deg, zoom, RENDER_W, RENDER_H)
+}
+
+/// Same renderer at an arbitrary output size — used for the small 3D
+/// avatars on the default-skins cards (the big preview keeps RENDER_W x
+/// RENDER_H).
+pub(super) fn render_player_sized(
+    skin: &SkinTexture,
+    yaw_deg: f32,
+    pitch_deg: f32,
+    zoom: f32,
+    out_w: u32,
+    out_h: u32,
+) -> Arc<RenderImage> {
     let yaw = yaw_deg.to_radians();
     let pitch = pitch_deg.to_radians();
     let (syaw, cyaw) = yaw.sin_cos();
@@ -388,10 +402,10 @@ pub(super) fn render_player(
         [x1, y2, z2]
     };
 
-    let unit_px = zoom * (RENDER_H as f32) / 40.0;
+    let unit_px = zoom * (out_h as f32) / 40.0;
     let focal = unit_px * CAMERA_DISTANCE;
-    let cx = RENDER_W as f32 * 0.5;
-    let cy = RENDER_H as f32 * 0.5;
+    let cx = out_w as f32 * 0.5;
+    let cy = out_h as f32 * 0.5;
     let project = |p: [f32; 3]| -> (f32, f32, f32) {
         let denom = (p[2] + CAMERA_DISTANCE).max(1.0);
         (cx + focal * p[0] / denom, cy - focal * p[1] / denom, p[2])
@@ -500,15 +514,16 @@ pub(super) fn render_player(
             .unwrap_or(std::cmp::Ordering::Equal)
     });
 
-    let mut buffer: Vec<[u8; 4]> = vec![[0, 0, 0, 0]; (RENDER_W * RENDER_H) as usize];
+    let mut buffer: Vec<[u8; 4]> = vec![[0, 0, 0, 0]; (out_w * out_h) as usize];
     for f in &faces {
         // Two triangles: (0,1,2) and (0,2,3).
-        raster_triangle(&mut buffer, f, 0, 1, 2, skin);
-        raster_triangle(&mut buffer, f, 0, 2, 3, skin);
+        let buf_size = (out_w, out_h);
+        raster_triangle(&mut buffer, buf_size, f, 0, 1, 2, skin);
+        raster_triangle(&mut buffer, buf_size, f, 0, 2, 3, skin);
     }
 
-    let img = image::ImageBuffer::from_fn(RENDER_W, RENDER_H, |x, y| {
-        image::Rgba(buffer[(y * RENDER_W + x) as usize])
+    let img = image::ImageBuffer::from_fn(out_w, out_h, |x, y| {
+        image::Rgba(buffer[(y * out_w + x) as usize])
     });
     Arc::new(RenderImage::new(vec![image::Frame::new(img)]))
 }
@@ -516,19 +531,21 @@ pub(super) fn render_player(
 /// Fill one textured triangle of a face (barycentric interpolation).
 fn raster_triangle(
     buffer: &mut [[u8; 4]],
+    buf_size: (u32, u32),
     f: &ScreenFace,
     a: usize,
     b: usize,
     c: usize,
     skin: &SkinTexture,
 ) {
+    let (buf_w, buf_h) = buf_size;
     let (ax, ay) = (f.pts[a].0, f.pts[a].1);
     let (bx, by) = (f.pts[b].0, f.pts[b].1);
     let (cx, cy) = (f.pts[c].0, f.pts[c].1);
     let min_x = ax.min(bx).min(cx).floor().max(0.0) as i32;
-    let max_x = ax.max(bx).max(cx).ceil().min(RENDER_W as f32 - 1.0) as i32;
+    let max_x = ax.max(bx).max(cx).ceil().min(buf_w as f32 - 1.0) as i32;
     let min_y = ay.min(by).min(cy).floor().max(0.0) as i32;
-    let max_y = ay.max(by).max(cy).ceil().min(RENDER_H as f32 - 1.0) as i32;
+    let max_y = ay.max(by).max(cy).ceil().min(buf_h as f32 - 1.0) as i32;
     let area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
     if area.abs() < 1e-6 {
         return;
@@ -555,7 +572,7 @@ fn raster_triangle(
                 (texel[2] as f32 * shade) as u8,
                 texel[3],
             ];
-            buffer[(py as u32 * RENDER_W + px as u32) as usize] = out;
+            buffer[(py as u32 * buf_w + px as u32) as usize] = out;
         }
     }
 }

@@ -64,6 +64,10 @@ pub(super) struct SkinState {
     pub frame: Option<Arc<RenderImage>>,
     pub frame_key: (u64, i32, i32, i32),
     pub generation: u64,
+    /// Small static 3D renders for the default-skins cards, one per
+    /// preset, rasterized once on first use (the cards are 3D like the
+    /// big preview — no flat blocky avatars anymore).
+    pub preset_frames: Vec<Option<Arc<RenderImage>>>,
 }
 
 impl SkinState {
@@ -82,6 +86,7 @@ impl SkinState {
             frame: None,
             frame_key: (u64::MAX, 0, 0, 0),
             generation: 0,
+            preset_frames: vec![None; SKIN_PRESETS.len()],
         }
     }
 
@@ -151,177 +156,19 @@ impl SkinState {
     pub(super) fn note_interaction(&mut self, now_ms: f64) {
         self.last_interaction_ms = now_ms;
     }
-}
 
-/// A stylized blocky avatar built entirely from M3 tonal color blocks.
-pub(super) fn blocky_avatar(preset: &SkinPreset, unit: f32) -> AnyElement {
-    let u = unit;
-    let head = div()
-        .w(px(u * 8.0))
-        .h(px(u * 8.0))
-        .relative()
-        .bg(hex_rgba(preset.skin, 1.0))
-        // hair
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .w(px(u * 8.0))
-                .h(px(u * 2.2))
-                .bg(hex_rgba(preset.hair, 1.0)),
-        )
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .w(px(u * 1.2))
-                .h(px(u * 4.1))
-                .bg(hex_rgba(preset.hair, 1.0)),
-        )
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .right_0()
-                .w(px(u * 1.2))
-                .h(px(u * 4.1))
-                .bg(hex_rgba(preset.hair, 1.0)),
-        )
-        // eyes
-        .child(
-            div()
-                .absolute()
-                .top(px(u * 3.4))
-                .left(px(u * 1.6))
-                .flex()
-                .flex_row()
-                .gap(px(u * 2.2))
-                .child(
-                    div()
-                        .w(px(u * 1.3))
-                        .h(px(u * 1.0))
-                        .bg(hex_rgba(0xFFFFFF, 1.0))
-                        .child(
-                            div()
-                                .ml(px(u * 0.4))
-                                .w(px(u * 0.6))
-                                .h(px(u * 1.0))
-                                .bg(hex_rgba(0x252A56, 1.0)),
-                        ),
-                )
-                .child(
-                    div()
-                        .w(px(u * 1.3))
-                        .h(px(u * 1.0))
-                        .bg(hex_rgba(0xFFFFFF, 1.0))
-                        .child(
-                            div()
-                                .ml(px(u * 0.3))
-                                .w(px(u * 0.6))
-                                .h(px(u * 1.0))
-                                .bg(hex_rgba(0x252A56, 1.0)),
-                        ),
-                ),
-        )
-        // mouth
-        .child(
-            div()
-                .absolute()
-                .bottom(px(u * 1.5))
-                .left(px(u * 2.8))
-                .w(px(u * 2.4))
-                .h(px(u * 0.6))
-                .bg(hex_rgba(0x7A4A45, 0.75)),
-        );
-
-    let torso = div()
-        .w(px(u * 8.0))
-        .h(px(u * 12.0))
-        .bg(hex_rgba(preset.shirt, 1.0))
-        .flex()
-        .flex_col()
-        .items_center()
-        .child(
-            div()
-                .mt(px(u * 1.2))
-                .w(px(u * 3.2))
-                .h(px(u * 1.0))
-                .rounded(px(u * 0.4))
-                .bg(hex_rgba(preset.accent, 0.8)),
-        );
-
-    let arms = div()
-        .flex()
-        .flex_row()
-        .items_start()
-        .child(
-            div()
-                .w(px(u * 4.0))
-                .h(px(u * 12.0))
-                .bg(hex_rgba(preset.shirt, 1.0))
-                .child(
-                    div()
-                        .mt(px(u * 8.8))
-                        .w(px(u * 4.0))
-                        .h(px(u * 3.2))
-                        .bg(hex_rgba(preset.skin, 1.0)),
-                ),
-        )
-        .child(torso)
-        .child(
-            div()
-                .w(px(u * 4.0))
-                .h(px(u * 12.0))
-                .bg(hex_rgba(preset.shirt, 1.0))
-                .child(
-                    div()
-                        .mt(px(u * 8.8))
-                        .w(px(u * 4.0))
-                        .h(px(u * 3.2))
-                        .bg(hex_rgba(preset.skin, 1.0)),
-                ),
-        );
-
-    let legs = div()
-        .flex()
-        .flex_row()
-        .child(
-            div()
-                .w(px(u * 4.0))
-                .h(px(u * 12.0))
-                .bg(hex_rgba(preset.pants, 1.0))
-                .child(
-                    div()
-                        .mt(px(u * 10.4))
-                        .w(px(u * 4.0))
-                        .h(px(u * 1.6))
-                        .bg(hex_rgba(preset.shoes, 1.0)),
-                ),
-        )
-        .child(
-            div()
-                .w(px(u * 4.0))
-                .h(px(u * 12.0))
-                .bg(hex_rgba(preset.pants, 1.0))
-                .child(
-                    div()
-                        .mt(px(u * 10.4))
-                        .w(px(u * 4.0))
-                        .h(px(u * 1.6))
-                        .bg(hex_rgba(preset.shoes, 1.0)),
-                ),
-        );
-
-    div()
-        .flex()
-        .flex_col()
-        .items_center()
-        .child(head)
-        .child(arms)
-        .child(legs)
-        .into_any_element()
+    /// The small 3D avatar for the default-skins card `idx`, rasterized
+    /// once (fixed yaw/pitch like the preview's default view) and cached
+    /// for the lifetime of the tab.
+    pub(super) fn preset_frame(&mut self, idx: usize) -> Option<Arc<RenderImage>> {
+        let idx = idx.min(SKIN_PRESETS.len() - 1);
+        if self.preset_frames[idx].is_none() {
+            let tex = SkinTexture::from_preset(&SKIN_PRESETS[idx]);
+            self.preset_frames[idx] =
+                Some(skin3d::render_player_sized(&tex, 18.0, 6.0, 1.0, 48, 96));
+        }
+        self.preset_frames[idx].clone()
+    }
 }
 
 fn saved_skin_card(
@@ -435,7 +282,9 @@ impl JavaClientView {
         // skin applied — drag to rotate, scroll to zoom).
         let preview_figure: AnyElement = match self.skin_state.frame_for_view() {
             Some(frame) => img(ImageSource::Render(frame))
-                .w(px(132.0))
+                // The render is 150x300 (exact 1:2) — display it at the same
+                // aspect so the player is never squashed.
+                .w(px(144.0))
                 .h(px(288.0))
                 .into_any_element(),
             None => div()
@@ -464,6 +313,9 @@ impl JavaClientView {
             .flex_col()
             .items_center()
             .justify_between()
+            // Same page padding as the other tabs — the preview column is
+            // not glued to the left window edge anymore.
+            .pl(rem(24.0))
             .py(rem(26.0))
             .child(
                 div()
@@ -501,19 +353,39 @@ impl JavaClientView {
                                 }),
                             )
                             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                                if let Some((lx, ly)) = this.skin_state.drag_last {
-                                    let dx = f32::from(ev.position.x) - lx;
-                                    let dy = f32::from(ev.position.y) - ly;
-                                    let yaw =
-                                        (this.skin_state.preview_yaw + dx * 0.6) % 360.0;
-                                    let pitch = (this.skin_state.preview_pitch - dy * 0.4)
-                                        .clamp(-30.0, 45.0);
-                                    this.skin_state.preview_yaw = yaw;
-                                    this.skin_state.preview_pitch = pitch;
-                                    this.skin_state.drag_last =
-                                        Some((f32::from(ev.position.x), f32::from(ev.position.y)));
-                                    this.skin_state.note_interaction(this.now_ms());
-                                    cx.notify();
+                                // Rotate only while the left button is actually
+                                // held — a real drag, not mouse hover. A
+                                // stale drag_last (button released outside
+                                // the stage) is cleared here too, so the
+                                // model never keeps following the mouse.
+                                match (this.skin_state.drag_last, ev.dragging()) {
+                                    (Some((lx, ly)), true) => {
+                                        let dx = f32::from(ev.position.x) - lx;
+                                        let dy = f32::from(ev.position.y) - ly;
+                                        let yaw = (this.skin_state.preview_yaw
+                                            + dx * 0.6)
+                                            % 360.0;
+                                        let pitch =
+                                            (this.skin_state.preview_pitch - dy * 0.4)
+                                                .clamp(-30.0, 45.0);
+                                        this.skin_state.preview_yaw = yaw;
+                                        this.skin_state.preview_pitch = pitch;
+                                        this.skin_state.drag_last = Some((
+                                            f32::from(ev.position.x),
+                                            f32::from(ev.position.y),
+                                        ));
+                                        this.skin_state
+                                            .note_interaction(this.now_ms());
+                                        cx.notify();
+                                    }
+                                    (Some(_), false) => {
+                                        // Drag ended outside the stage: forget
+                                        // the anchor instead of orbiting with
+                                        // a hovering pointer.
+                                        this.skin_state.drag_last = None;
+                                        cx.notify();
+                                    }
+                                    _ => {}
                                 }
                             }))
                             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
@@ -663,8 +535,22 @@ impl JavaClientView {
         for (i, preset) in SKIN_PRESETS.iter().enumerate() {
             let selected = selection == SkinSelection::Preset(i);
             let view_card = view.clone();
-            let preset_copy = *preset;
             let slug = preset.name.to_lowercase();
+            // The card avatar is the same software-3D render as the big
+            // preview, at card scale (rasterized once, cached in the
+            // state) — no flat blocky figures.
+            let avatar_el: AnyElement = match self.skin_state.preset_frame(i) {
+                Some(frame) => img(ImageSource::Render(frame))
+                    .w(px(48.0))
+                    .h(px(96.0))
+                    .into_any_element(),
+                None => div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(role_icon("person", 24.0, ColorRole::ON_SURFACE_VARIANT))
+                    .into_any_element(),
+            };
             let card = MaterialCard::new(format!("java-skin-preset-{i}"), CardVariant::Filled)
                 .selected(selected)
                 .rounded(px(22.0))
@@ -688,7 +574,7 @@ impl JavaClientView {
                         .items_center()
                         .justify_between()
                         .py(rem(14.0))
-                        .child(blocky_avatar(&preset_copy, 2.4))
+                        .child(avatar_el)
                         .child(
                             m3_type(div(), TypeRole::LabelLarge)
                                 .text_color(color(ColorRole::ON_SURFACE))
