@@ -64,7 +64,8 @@ enum JavaRuntimeState {
 pub(super) use crate::lib::gui::{button_icon, hex_rgba, role_icon, symbol};
 pub(super) use crate::lib::gui::tokens::{radius, sp, R_CARD, R_ROW, SP_2, SP_3, SP_5};
 pub(super) use crate::lib::gui::widgets::{
-    avatar_initial, block_card, menu_item, menu_select, menu_trigger, status_chip,
+    action_button, avatar_initial, block_card, empty_state, icon_badge, info_row,
+    menu_item, menu_select, menu_trigger, section_header, status_chip,
 };
 
 pub(super) use crate::lib::gui::widgets::m3_type;
@@ -2036,35 +2037,10 @@ impl JavaClientView {
                         .rounded(px(28.0))
                         .p(rem(28.0))
                         .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .gap(rem(10.0))
-                                .child(
-                                    div()
-                                        .size(px(64.0))
-                                        .rounded(px(22.0))
-                                        .bg(color(ColorRole::SECONDARY_CONTAINER))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(role_icon(
-                                            icon_name,
-                                            32.0,
-                                            ColorRole::ON_SECONDARY_CONTAINER,
-                                        )),
-                                )
-                                .child(
-                                    m3_type(div(), TypeRole::TitleLarge)
-                                        .text_color(color(ColorRole::ON_SURFACE))
-                                        .child(title),
-                                )
-                                .child(
-                                    m3_type(div(), TypeRole::BodyMedium)
-                                        .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                                        .child(subtitle),
-                                )
+                            // One shared empty-state anatomy (the GUI lib's):
+                            // icon + title + supporting body, then the retry.
+                            empty_state(icon_name, &title, &subtitle)
+                                .child(div().h(px(10.0)))
                                 .child(retry_btn),
                         ),
                 )

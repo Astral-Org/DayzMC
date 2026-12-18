@@ -334,82 +334,6 @@ impl SettingsState {
 
 // ─── Shared builders ────────────────────────────────────────────────────────
 
-/// A settings group card: icon + title + supporting line, then the body —
-/// the M3 block every section is built from.
-pub(super) fn settings_block(
-    id: &'static str,
-    icon_name: &'static str,
-    title: &'static str,
-    supporting: &'static str,
-    body: impl IntoElement,
-) -> AnyElement {
-    MaterialCard::new(id, CardVariant::Filled)
-        .rounded(px(20.0))
-        .w_full()
-        .p(rem(18.0))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(rem(12.0))
-                .pb(rem(12.0))
-                .child(
-                    div()
-                        .size(rem(36.0))
-                        .rounded(px(13.0))
-                        .bg(color(ColorRole::SECONDARY_CONTAINER))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(role_icon(
-                            icon_name,
-                            19.0,
-                            ColorRole::ON_SECONDARY_CONTAINER,
-                        )),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(rem(1.0))
-                        .child(
-                            m3_type(div(), TypeRole::TitleMedium)
-                                .text_color(color(ColorRole::ON_SURFACE))
-                                .child(title),
-                        )
-                        .child(
-                            m3_type(div(), TypeRole::BodySmall)
-                                .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                                .child(supporting),
-                        ),
-                ),
-        )
-        .child(body)
-        .into_any_element()
-}
-
-/// Section heading inside the content pane.
-fn section_header(title: &str, subtitle: &str) -> Div {
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(2.0))
-        .child(
-            m3_type(div(), TypeRole::HeadlineSmall)
-                .text_color(color(ColorRole::ON_SURFACE))
-                .child(title.to_string()),
-        )
-        .child(
-            m3_type(div(), TypeRole::BodyMedium)
-                .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                .child(subtitle.to_string()),
-        )
-}
-
 /// A labeled Material switch row (M3 "switch list item" anatomy).
 fn switch_row(
     cx: &Context<JavaClientView>,
@@ -425,73 +349,6 @@ fn switch_row(
         .supporting_text(supporting)
         .checked(checked)
         .on_change(cx.listener(on_change))
-}
-
-/// A tonal action button for the settings pages.
-pub(super) fn action_button(
-    cx: &Context<JavaClientView>,
-    id: &'static str,
-    icon_name: &'static str,
-    label: &'static str,
-    on_click: impl Fn(
-            &mut JavaClientView,
-            &ClickEvent,
-            &mut Window,
-            &mut Context<JavaClientView>,
-        ) + 'static,
-) -> MaterialButton {
-    material_button(id, ButtonVariant::Tonal)
-        .button_size(ButtonSize::Small)
-        .icon(button_icon(icon_name))
-        .child(label)
-        .on_click(cx.listener(on_click))
-}
-
-/// The settings-page status line (the dialogs' `status_line` twin).
-fn settings_status(status: &Option<(String, bool)>) -> Option<AnyElement> {
-    let (msg, is_error) = status.as_ref()?;
-    let role = if *is_error {
-        ColorRole::ERROR
-    } else {
-        ColorRole::PRIMARY
-    };
-    Some(
-        m3_type(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(rem(8.0))
-                .child(role_icon(if *is_error { "error" } else { "info" }, 16.0, role))
-                .child(msg.clone()),
-            TypeRole::BodySmall,
-        )
-        .text_color(color(role))
-        .into_any_element(),
-    )
-}
-
-/// A label-left / value-right information row (facts like paths and sizes).
-fn info_row(label: &str, value: String) -> Div {
-    div()
-        .w_full()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(rem(12.0))
-        .child(
-            m3_type(div(), TypeRole::BodyMedium)
-                .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                .child(label.to_string()),
-        )
-        .child(
-            m3_type(div(), TypeRole::LabelLarge)
-                .text_color(color(ColorRole::ON_SURFACE))
-                .max_w(px(420.0))
-                .truncate()
-                .child(value),
-        )
 }
 
 // ─── The page ───────────────────────────────────────────────────────────────
@@ -1037,9 +894,6 @@ impl JavaClientView {
                 "Changes save to settings.json the moment you make them.",
             ))
             .child(pane)
-            .when_some(settings_status(&self.settings.status), |el, s| {
-                el.child(s)
-            })
             .into_any_element()
     }
 
@@ -1385,7 +1239,7 @@ impl JavaClientView {
                     .child("Applied instantly and remembered across restarts."),
             );
 
-        settings_block(
+        block_card(
             "java-set-appearance-block",
             "palette",
             "Appearance",
@@ -1452,7 +1306,7 @@ impl JavaClientView {
                 },
             ));
 
-        settings_block(
+        block_card(
             "java-set-launch-block",
             "rocket_launch",
             "Launch settings",
@@ -1507,7 +1361,7 @@ impl JavaClientView {
                 },
             ));
 
-        settings_block(
+        block_card(
             "java-set-advanced-block",
             "tune",
             "Advanced features",
@@ -1561,7 +1415,7 @@ impl JavaClientView {
                 ),
         };
 
-        let usage_block = settings_block(
+        let usage_block = block_card(
             "java-set-storage-block",
             "hard_drive",
             "Storage",
@@ -1620,7 +1474,7 @@ impl JavaClientView {
                     )),
             );
 
-        let clear_block = settings_block(
+        let clear_block = block_card(
             "java-set-caches-block",
             "cleaning_services",
             "Caches",
@@ -1632,7 +1486,7 @@ impl JavaClientView {
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_else(|_| "unavailable".into());
 
-        let folders_block = settings_block(
+        let folders_block = block_card(
             "java-set-folders-block",
             "folder",
             "Where the data lives",
@@ -1701,7 +1555,7 @@ impl JavaClientView {
                         |this, _ev, _window, cx| this.start_java_probe(cx),
                     )),
             );
-        let runtime_block = settings_block(
+        let runtime_block = block_card(
             "java-set-java-runtime-block",
             "coffee",
             "Detected runtime",
@@ -1743,7 +1597,7 @@ impl JavaClientView {
                     this.save_settings_status("Java runtime preference saved.", cx);
                 },
             ));
-        let path_block = settings_block(
+        let path_block = block_card(
             "java-set-java-path-block",
             "terminal",
             "Custom java path",
@@ -1906,7 +1760,7 @@ impl JavaClientView {
                         |this, _ev, _window, cx| this.start_jar_scan(cx),
                     )),
             );
-        let jars_block = settings_block(
+        let jars_block = block_card(
             "java-set-jars-block",
             "deployed_code",
             "Client jars",
@@ -1917,7 +1771,7 @@ impl JavaClientView {
         let jar_root = config::assets_download_dir()
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_else(|_| "unavailable".into());
-        let layout_block = settings_block(
+        let layout_block = block_card(
             "java-set-jars-layout-block",
             "folder",
             "Where jars are stored",
@@ -2042,7 +1896,7 @@ impl JavaClientView {
                         )
                         .child(MaterialSlider::new(&max_mem, "Maximum memory"))),
             );
-        let memory_block = settings_block(
+        let memory_block = block_card(
             "java-set-memory-block",
             "memory",
             "Memory",
@@ -2081,7 +1935,7 @@ impl JavaClientView {
             }),
         );
         let perm_popup = MenuPopup::new("java-set-permgen-popup", perm_trigger, perm_menu);
-        let perm_block = settings_block(
+        let perm_block = block_card(
             "java-set-permgen-block",
             "history",
             "PermGen",
@@ -2172,7 +2026,7 @@ impl JavaClientView {
                     .text_color(color(ColorRole::ON_SURFACE_VARIANT))
                     .child("The default is 854×480 — Minecraft's own default."),
             );
-        let window_block = settings_block(
+        let window_block = block_card(
             "java-set-window-block",
             "fullscreen",
             "Window",
@@ -2270,7 +2124,7 @@ impl JavaClientView {
                     .variant(TextFieldVariant::Outlined)
                     .shape(TextFieldShape::Rounded),
             );
-        let launch_block = settings_block(
+        let launch_block = block_card(
             "java-set-launch-args-block",
             "tune",
             "Launching",
@@ -2389,7 +2243,7 @@ impl JavaClientView {
                     .child("KEY=VALUE per line — the Zalith-style renderer environment (LIBGL_* variables)."),
             );
 
-        settings_block(
+        block_card(
             "java-set-mobile-block",
             "smartphone",
             "Mobile options",
@@ -2477,7 +2331,7 @@ impl JavaClientView {
             .flex_col()
             .gap(rem(6.0))
             .child(segmented_list(renderer_items));
-        let renderer_block = settings_block(
+        let renderer_block = block_card(
             "java-set-renderer-block",
             "auto_awesome",
             "Graphic engine",
@@ -2581,7 +2435,7 @@ impl JavaClientView {
                     this.save_settings_status("Runtime pick saved.", cx);
                 },
             ));
-        let options_block = settings_block(
+        let options_block = block_card(
             "java-set-rust-options-block",
             "tune",
             "Engine options",
@@ -2658,7 +2512,7 @@ impl JavaClientView {
                     )),
             );
 
-        let fix_block = settings_block(
+        let fix_block = block_card(
             "java-set-fix-block",
             "build",
             "Quick fixes",
@@ -2695,7 +2549,7 @@ impl JavaClientView {
             .child(info_row("Java runtime", java_state.to_string()))
             .child(info_row("Data folder", data_path));
 
-        let info_block = settings_block(
+        let info_block = block_card(
             "java-set-info-block",
             "monitor_heart",
             "System information",

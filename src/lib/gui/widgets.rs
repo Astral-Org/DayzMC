@@ -17,11 +17,6 @@
 //! - [`menu_item`]     — a dropdown item deep-linked into a view handler
 //! - [`menu_select`]    — a `label: value` trigger for single-choice menus
 
-// The widget set is complete by design; the consumer surfaces land across
-// this session's sub-commits — the allowance is dropped once every widget
-// is wired in.
-#![allow(dead_code)]
-
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use gpui_kit_material::prelude::*;

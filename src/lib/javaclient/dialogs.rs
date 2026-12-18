@@ -946,7 +946,11 @@ impl JavaClientView {
                         .flex_row()
                         .items_center()
                         .gap(rem(12.0))
-                        .child(role_icon("lock", 20.0, ColorRole::ON_SURFACE_VARIANT))
+                        .child(icon_badge(
+                            "lock",
+                            ColorRole::SURFACE_CONTAINER_HIGHEST,
+                            ColorRole::ON_SURFACE_VARIANT,
+                        ))
                         .child(
                             div()
                                 .flex()
