@@ -255,13 +255,24 @@ pub(super) struct CatalogRowVm {
 
 impl CatalogRowVm {
     fn new(item: Rc<CatalogItem>, icon_path: Option<PathBuf>) -> Self {
+        let loader_label = item.primary_loader();
+        // Tags: categories only, never the loader repeated as a chip — a
+        // "fabric" category next to the "Fabric" loader chip is noise
+        // (picture 4). Max 3 keeps one line on every width.
+        let tags: Vec<String> = item
+            .categories
+            .iter()
+            .filter(|cat| !cat.eq_ignore_ascii_case(loader_label))
+            .take(3)
+            .cloned()
+            .collect();
         Self {
             author_label: format!("by {}", item.author),
             updated_label: relative_time(&item.updated_at),
             downloads_label: format_count(item.downloads),
             follows_label: format_count(item.follows),
-            loader_label: item.primary_loader(),
-            tags: item.categories.iter().take(4).cloned().collect(),
+            loader_label,
+            tags,
             title: item.title.clone(),
             description: item.description.clone(),
             icon_path,
@@ -269,6 +280,21 @@ impl CatalogRowVm {
         }
     }
 }
+
+/// Discover sort options — Modrinth's own sort list (the site's "Sort by"
+/// dropdown), so the launcher's picker matches what the catalog site
+/// offers. Indices are `discover_sort` values.
+const SORT_LABELS: [&str; 5] = [
+    "Relevance",
+    "Downloads",
+    "Follows",
+    "Recently created",
+    "Recently updated",
+];
+/// `discover_sort` for "Downloads" — the default selection.
+const DEFAULT_SORT_IDX: usize = 1;
+/// `discover_view` row count per page; 0 means unlimited (see VIEW_OPTIONS).
+const DEFAULT_VIEW_COUNT: usize = 30;
 
 pub struct JavaClientView {
     parent: WeakEntity<RootView>,
@@ -378,38 +404,6 @@ fn catalog_card(row: &CatalogRowVm, index: usize, view: WeakEntity<JavaClientVie
         .flex_shrink_0()
         .child(icon);
 
-    // Tags: up to 4 categories + loader, all precomputed in the row VM.
-    // Single fixed-height row (uniform card height), overflow hidden.
-    let mut tags = div().flex().flex_row().gap(px(6.0)).overflow_hidden();
-    for cat in &row.tags {
-        tags = tags.child(
-            div()
-                .px(px(8.0))
-                .py(px(2.0))
-                .rounded_full()
-                .flex_shrink_0()
-                .bg(color(ColorRole::SECONDARY_CONTAINER))
-                .child(
-                    m3_type(div(), TypeRole::LabelSmall)
-                        .text_color(color(ColorRole::ON_SECONDARY_CONTAINER))
-                        .child(cat.clone()),
-                ),
-        );
-    }
-    tags = tags.child(
-        div()
-            .px(px(8.0))
-            .py(px(2.0))
-            .rounded_full()
-            .flex_shrink_0()
-            .bg(color(ColorRole::TERTIARY_CONTAINER))
-            .child(
-                m3_type(div(), TypeRole::LabelSmall)
-                    .text_color(color(ColorRole::ON_TERTIARY_CONTAINER))
-                    .child(row.loader_label),
-            ),
-    );
-
     let title_row = div()
         .flex()
         .flex_row()
@@ -430,37 +424,16 @@ fn catalog_card(row: &CatalogRowVm, index: usize, view: WeakEntity<JavaClientVie
                 .child(row.author_label.clone()),
         );
 
-    let source_role = match item.source {
-        CatalogSource::Modrinth => ColorRole::SECONDARY_CONTAINER,
-        CatalogSource::CurseForge => ColorRole::TERTIARY_CONTAINER,
-    };
-    let source_on = match item.source {
-        CatalogSource::Modrinth => ColorRole::ON_SECONDARY_CONTAINER,
-        CatalogSource::CurseForge => ColorRole::ON_TERTIARY_CONTAINER,
-    };
-
-    // Right column: Install + stats, fixed width so every card aligns.
-    let stat = |icon_name: &str, label: &str| {
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(3.0))
-            .child(role_icon(icon_name, 14.0, ColorRole::ON_SURFACE_VARIANT))
-            .child(
-                m3_type(div(), TypeRole::LabelSmall)
-                    .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                    .child(label.to_string()),
-            )
-    };
-
+    // Right column: the action plus a quiet "where from" label — like the
+    // amount column in a payments list, always the same width and right
+    // edge so every card aligns (Nexus-style, m3/5).
     let right_col = div()
         .flex()
         .flex_col()
         .items_end()
         .justify_center()
         .gap(px(8.0))
-        // m3/5: fixed width so Install buttons and stat rows align across
+        // Fixed width so Install buttons and the source label align across
         // all cards regardless of text width.
         .w(px(132.0))
         .flex_shrink_0()
@@ -479,15 +452,84 @@ fn catalog_card(row: &CatalogRowVm, index: usize, view: WeakEntity<JavaClientVie
                 }),
         )
         .child(
+            m3_type(div(), TypeRole::LabelSmall)
+                .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                .child(format!(
+                    "{} · {}",
+                    item.source.label(),
+                    item.kind.label()
+                )),
+        );
+
+    // Meta row: tags on the left, the numbers on the right — one aligned
+    // line instead of two stacked chip rows (the picture-4 clutter).
+    let stat = |icon_name: &str, label: &str| {
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(3.0))
+            .child(role_icon(icon_name, 14.0, ColorRole::ON_SURFACE_VARIANT))
+            .child(
+                m3_type(div(), TypeRole::LabelSmall)
+                    .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                    .child(label.to_string()),
+            )
+    };
+    let meta_row = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(rem(8.0))
+        .min_w_0()
+        // Tags: up to 3 categories + loader, all precomputed and deduped in
+        // the row VM; single fixed-height line, overflow hidden.
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(6.0))
+                .overflow_hidden()
+                .min_w_0()
+                .flex_grow(1.0)
+                .children(row.tags.iter().map(|cat| {
+                    div()
+                        .px(px(8.0))
+                        .py(px(2.0))
+                        .rounded_full()
+                        .flex_shrink_0()
+                        .bg(color(ColorRole::SECONDARY_CONTAINER))
+                        .child(
+                            m3_type(div(), TypeRole::LabelSmall)
+                                .text_color(color(ColorRole::ON_SECONDARY_CONTAINER))
+                                .child(cat.clone()),
+                        )
+                }))
+                .child(
+                    div()
+                        .px(px(8.0))
+                        .py(px(2.0))
+                        .rounded_full()
+                        .flex_shrink_0()
+                        .bg(color(ColorRole::TERTIARY_CONTAINER))
+                        .child(
+                            m3_type(div(), TypeRole::LabelSmall)
+                                .text_color(color(ColorRole::ON_TERTIARY_CONTAINER))
+                                .child(row.loader_label),
+                        ),
+                ),
+        )
+        .child(
             div()
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(rem(10.0))
+                .flex_shrink_0()
                 .child(stat("download", &row.downloads_label))
-                .child(stat("favorite", &row.follows_label)),
-        )
-        .child(stat("schedule", &row.updated_label));
+                .child(stat("favorite", &row.follows_label))
+                .child(stat("schedule", &row.updated_label)),
+        );
 
     MaterialCard::new(format!("java-discover-item-{index}"), CardVariant::Filled)
         .rounded(px(22.0))
@@ -523,36 +565,12 @@ fn catalog_card(row: &CatalogRowVm, index: usize, view: WeakEntity<JavaClientVie
                         )
                         .child(
                             div()
-                                .h(px(22.0))
+                                .h(px(24.0))
                                 .flex()
                                 .flex_row()
                                 .items_center()
                                 .overflow_hidden()
-                                .child(tags),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(rem(8.0))
-                                .child(
-                                    div()
-                                        .px(px(8.0))
-                                        .py(px(2.0))
-                                        .rounded_full()
-                                        .bg(color(source_role))
-                                        .child(
-                                            m3_type(div(), TypeRole::LabelSmall)
-                                                .text_color(color(source_on))
-                                                .child(item.source.label()),
-                                        ),
-                                )
-                                .child(
-                                    m3_type(div(), TypeRole::LabelSmall)
-                                        .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                                        .child(item.kind.label()),
-                                ),
+                                .child(meta_row),
                         ),
                 )
                 .child(right_col),
@@ -656,8 +674,10 @@ impl JavaClientView {
             dropdown_open: false,
             discover_source: CatalogSource::Modrinth,
             discover_tab: 0,
-            discover_sort: 0,
-            discover_view: 20,
+            // Sort defaults to "Downloads" (index 1 in SORT_LABELS);
+            // View defaults to 30 rows per page.
+            discover_sort: DEFAULT_SORT_IDX,
+            discover_view: DEFAULT_VIEW_COUNT,
             discover_search: None,
             discover_query: String::new(),
             discover_filtered_query: String::new(),
@@ -982,13 +1002,15 @@ impl JavaClientView {
             None => Vec::new(),
         };
         match sort_idx {
-            0 => items.sort_by(|a, b| b.downloads.cmp(&a.downloads)),
-            1 => items.sort_by(|a, b| b.follows.cmp(&a.follows)),
-            2 => items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at)),
-            _ => items.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase())),
+            // Relevance: keep the fetch order (the API's own ranking).
+            0 => {}
+            1 => items.sort_by(|a, b| b.downloads.cmp(&a.downloads)),
+            2 => items.sort_by(|a, b| b.follows.cmp(&a.follows)),
+            3 => items.sort_by(|a, b| b.created_at.cmp(&a.created_at)),
+            _ => items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at)),
         }
         self.discover_total = items.len();
-        // A view count of 0 means "All": the list is virtualized
+        // A view count of 0 means "Unlimited": the list is virtualized
         // (`uniform_list`), so every row is cheap and only the visible ones
         // are ever laid out or painted.
         if view_count > 0 && items.len() > view_count {
@@ -2258,15 +2280,14 @@ impl JavaClientView {
             .child(tab_row);
 
         // ── Controls row: real dropdown menus for sort + view ─────────────
-        let sort_labels = ["Downloads", "Follows", "Recently updated", "Name (A\u{2013}Z)"];
-        let sort_label = sort_labels[sort_idx.min(sort_labels.len() - 1)];
+        let sort_label = SORT_LABELS[sort_idx.min(SORT_LABELS.len() - 1)];
         let sort_trigger = material_button("java-discover-sort", ButtonVariant::Tonal)
             .button_size(ButtonSize::Small)
             .icon(button_icon("sort"))
             .icon_position(ButtonIconPosition::Trailing)
             .child(format!("Sort by: {sort_label}"));
         let sort_menu = MaterialMenu::new("java-discover-sort-menu").items(
-            sort_labels
+            SORT_LABELS
                 .iter()
                 .enumerate()
                 .map(|(i, label)| {
@@ -2289,10 +2310,10 @@ impl JavaClientView {
         );
         let sort_popup = MenuPopup::new("java-discover-sort-popup", sort_trigger, sort_menu);
 
-        // A view count of 0 renders every fetched project — the list is
-        // virtualized, so it costs nothing extra.
+        // A view count of 0 renders every fetched project ("Unlimited") —
+        // the list is virtualized, so it costs nothing extra.
         let view_options: [(usize, &str); 4] =
-            [(30, "30"), (60, "60"), (100, "100"), (0, "All")];
+            [(30, "30"), (60, "60"), (100, "100"), (0, "Unlimited")];
         let view_label = view_options
             .iter()
             .find(|(count, _)| *count == view_count)

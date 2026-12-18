@@ -89,6 +89,9 @@ pub struct CatalogItem {
     pub categories: Vec<String>,
     pub versions: Vec<String>,
     pub url: String,
+    /// RFC-3339 project creation date (empty when the source has none).
+    pub created_at: String,
+    /// RFC-3339 last-update date (empty when the source has none).
     pub updated_at: String,
     pub accent: Option<u32>,
 }
@@ -311,6 +314,21 @@ fn string_list(value: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// CurseForge reports dates as epoch milliseconds; Modrinth as RFC-3339
+/// strings. Convert epoch-ms values to RFC-3339 so both sources sort and
+/// display through the same `updated_at` / `created_at` fields.
+fn epoch_ms_field(value: &Value, key: &str) -> String {
+    value
+        .get(key)
+        .and_then(|v| {
+            v.as_i64()
+                .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+        })
+        .and_then(chrono::DateTime::from_timestamp_millis)
+        .map(|dt| dt.to_rfc3339())
+        .unwrap_or_default()
+}
+
 /// Parse a Fabric/Quilt loader list (`[{ "version": "..", .. }]`),
 /// keeping the API order (newest first).
 pub fn parse_loader_list(value: &Value) -> Vec<String> {
@@ -444,6 +462,7 @@ pub fn parse_modrinth(value: &Value, kind: CatalogKind) -> Vec<CatalogItem> {
                 categories: all_categories,
                 versions: string_list(hit.get("versions")),
                 url: format!("https://modrinth.com/{type_path}/{slug}"),
+                created_at: str_field(hit, "date_created"),
                 updated_at: str_field(hit, "date_modified"),
                 accent: hit.get("color").and_then(|v| v.as_u64()).map(|v| v as u32),
             })
@@ -532,7 +551,8 @@ pub fn parse_curseforge(value: &Value, kind: CatalogKind) -> Vec<CatalogItem> {
                 categories,
                 versions,
                 url: website,
-                updated_at: str_field(mod_, "dateModified"),
+                created_at: epoch_ms_field(mod_, "dateCreated"),
+                updated_at: epoch_ms_field(mod_, "dateModified"),
                 accent: None,
             })
         })
