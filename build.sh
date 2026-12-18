@@ -14,7 +14,7 @@
 #   Build/windows/bin/folamc.exe
 #   Build/linux/bin/folamc            (+ FolaMC-<arch>.AppImage)
 #   Build/macos/bin/folamc
-#   Build/android/<abi>/libdayzmc_mobile_java.a
+#   Build/android/<abi>/libdayzmc_mobile_java.{a,so,rlib}
 #
 # Non-interactive use (the same picker, pre-answered):
 #
@@ -195,13 +195,68 @@ DESKTOP
 # library (src/android/lib/mobile-java) for every requested ABI. The crate
 # is deliberately dependency-free, so plain `cargo build` cross-compiles
 # with NO Android SDK, NO JDK, NO aapt2/d8 — only `rustup target add`.
-# Artifacts: Build/android/<abi>/libdayzmc_mobile_java.{a,rlib}
+# Artifacts: Build/android/<abi>/libdayzmc_mobile_java.{a,rlib} — Rust only.
+# When an Android NDK is present (ANDROID_HOME/ndk or FOLAMC_ANDROID_NDK),
+# the build ALSO produces libdayzmc_mobile_java.so via
+# `cargo rustc -- --crate-type cdylib` with the NDK clang — the shared
+# object an APK embeds under lib/<abi>/ (the Astral-ports APK flow).
+#
+# The failure users kept hitting was the silenced `rustup target add`
+# (no rustup on PATH, or a network hiccup): the build then ran anyway and
+# died with E0463 "can't find crate for std". The target install is now
+# VERIFIED before building, with the exact fix command printed when it
+# cannot run.
 # ---------------------------------------------------------------------------
+
+# Make sure $1 (a rust target triple) is installed. Errors carry the exact
+# command the user can run by hand.
+ensure_android_target() { # $1 = abi
+    if rustup target list --installed 2>/dev/null | grep -qx "$1"; then
+        return 0
+    fi
+    if ! command -v rustup >/dev/null 2>&1; then
+        note "android: rustup was not found on PATH — install Rust through rustup: https://rustup.rs"
+        note "android: (a cargo installed without rustup cannot cross-build)"
+        note "android: then install the target with:  rustup target add $1"
+        return 1
+    fi
+    say "==> android: installing the missing rustup target: $1"
+    if ! rustup target add "$1"; then
+        note "android: 'rustup target add $1' failed — check the network and try again."
+        note "android: or run it yourself first:  rustup target add $1"
+        return 1
+    fi
+    if ! rustup target list --installed 2>/dev/null | grep -qx "$1"; then
+        note "android: the install finished but the target is still missing — rerun:"
+        note "android:   rustup target add $1"
+        return 1
+    fi
+}
+
+# Find an NDK clang for a triple: FOLAMC_ANDROID_NDK (the ndk dir) or the
+# first NDK under ANDROID_HOME. Echoes the clang wrapper path, or fails.
+find_android_clang() { # $1 = triple
+    local ndk="${FOLAMC_ANDROID_NDK:-}"
+    if [ -z "$ndk" ] && [ -n "${ANDROID_HOME:-}" ]; then
+        for d in "${ANDROID_HOME}"/ndk/*; do
+            if [ -d "$d" ]; then ndk="$d"; break; fi
+        done
+    fi
+    [ -n "$ndk" ] || return 1
+    local bin
+    bin="$(find "$ndk/toolchains/llvm/prebuilt" -maxdepth 2 -type d -name bin 2>/dev/null | head -1)"
+    [ -n "$bin" ] || return 1
+    # <triple><api>-clang wrappers; the sort picks the highest API level.
+    find "$bin" -maxdepth 1 -name "$1-*-clang" 2>/dev/null | sort | tail -1
+}
 
 build_android() {
     local abi outdir artifacts=()
     for abi in $ANDROID_ABIS; do
-        rustup target add "$abi" >/dev/null 2>&1 || true
+        if ! ensure_android_target "$abi"; then
+            note "android: build failed for $abi (the rustup target is not installed)"
+            return 1
+        fi
         say "==> android: cargo build --target $abi --release (dayzmc-mobile-java)"
         if ! (cd src/android/lib/mobile-java && cargo build --target "$abi" --release); then
             note "android: build failed for $abi"
@@ -212,12 +267,38 @@ build_android() {
         artifacts=()
         [ -f "src/android/lib/mobile-java/target/$abi/release/libdayzmc_mobile_java.a" ] \
             && artifacts+=("src/android/lib/mobile-java/target/$abi/release/libdayzmc_mobile_java.a")
+        [ -f "src/android/lib/mobile-java/target/$abi/release/libdayzmc_mobile_java.so" ] \
+            && artifacts+=("src/android/lib/mobile-java/target/$abi/release/libdayzmc_mobile_java.so")
         [ -f "src/android/lib/mobile-java/target/$abi/release/libdayzmc_mobile_java.rlib" ] \
             && artifacts+=("src/android/lib/mobile-java/target/$abi/release/libdayzmc_mobile_java.rlib")
         [ "${#artifacts[@]}" -gt 0 ] || { note "android: no library artifacts for $abi"; return 1; }
         cp "${artifacts[@]}" "$outdir/"
         for f in "${artifacts[@]}"; do say "    -> $outdir/$(basename "$f")"; done
+
+        # Optional shared object: needs an NDK clang (bionic link). The
+        # APK flow (Astral-ports) always has one; without it the .a/.rlib
+        # artifacts above still ship and the Rust-only promise holds.
+        local clang
+        if clang="$(find_android_clang "$abi")"; then
+            say "==> android: cargo rustc --target $abi --release --crate-type cdylib (.so via NDK clang)"
+            if (cd src/android/lib/mobile-java \
+                && cargo rustc --target "$abi" --release \
+                    -- --crate-type cdylib "-C linker=$clang"); then
+                if [ -f "src/android/lib/mobile-java/target/$abi/release/libdayzmc_mobile_java.so" ]; then
+                    cp "src/android/lib/mobile-java/target/$abi/release/libdayzmc_mobile_java.so" "$outdir/"
+                    say "    -> $outdir/libdayzmc_mobile_java.so"
+                fi
+            else
+                note "android: the .so build failed for $abi (the .a/.rlib artifacts are still copied)"
+            fi
+        else
+            note "android: no Android NDK found — built .a/.rlib only (the .so the APK embeds needs an NDK clang; Astral-ports' flow has one)"
+        fi
     done
+    # The launcher UI itself cannot be an APK (gpui-kit ships desktop/web
+    # backends only) — the Android launcher app is assembled by the
+    # Astral-ports project, which links these libraries into it.
+    note "android: the launcher APK is assembled by github.com/Fola-Org/Astral-ports"
 }
 
 # ---------------------------------------------------------------------------

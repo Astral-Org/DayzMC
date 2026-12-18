@@ -77,7 +77,7 @@ Build/
 ├── linux/bin/folamc            # the binary
 ├── linux/bin/FolaMC-<arch>.AppImage
 ├── macos/bin/folamc
-└── android/<abi>/libdayzmc_mobile_java.a   # the launcher's Android runtime library
+└── android/<abi>/libdayzmc_mobile_java.{a,rlib}   # + .so when an NDK is present
 ```
 
 Non-interactive (same picker, pre-answered):
@@ -105,16 +105,27 @@ aapt2/d8. It builds the launcher's Android runtime library
 
 ```bash
 FOLAMC_TARGETS=3 ./build.sh
-# -> Build/android/aarch64-linux-android/libdayzmc_mobile_java.a
+# -> Build/android/aarch64-linux-android/libdayzmc_mobile_java.{a,rlib}
+# With an Android NDK on the machine it also links libdayzmc_mobile_java.so,
+# the shared object an APK embeds under lib/<abi>/.
 
 # More ABIs:
 FOLAMC_ANDROID_ABIS="aarch64-linux-android armv7-linux-androideabi" ./build.sh
 ```
 
+The build script **verifies** that each rustup target is installed (and
+installs a missing one in the open, printing
+`rustup target add aarch64-linux-android` if it ever fails) — a silently
+skipped install is what produced the old
+`error[E0463]: can't find crate for std`.
+
 The desktop launcher UI itself cannot be an APK: its UI framework
-(gpui-kit) ships Linux/macOS/Windows/Web backends only. See
-[`src/android/README.md`](src/android/README.md) for what the Android target
-produces and why.
+(gpui-kit) ships Linux/macOS/Windows/Web backends only. The installable
+Android launcher app is assembled by
+[Astral-ports](https://github.com/Fola-Org/Astral-ports) — the Jetpack
+Compose / Material 3 launcher port plus the Rust engine port — which links
+the `dayzmc-mobile-java` library this target produces. See
+[`src/android/README.md`](src/android/README.md) for the full flow.
 
 ---
 

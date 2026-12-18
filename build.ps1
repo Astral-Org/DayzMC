@@ -13,7 +13,7 @@
 #   Build/windows/bin/folamc.exe
 #   Build/linux/bin/folamc            (+ FolaMC-<arch>.AppImage)
 #   Build/macos/bin/folamc
-#   Build/android/<abi>/libdayzmc_mobile_java.a
+#   Build/android/<abi>/libdayzmc_mobile_java.{a,so,rlib}
 #
 # Non-interactive use (the same picker, pre-answered):
 #
@@ -253,12 +253,80 @@ Categories=Game;
 # library (src/android/lib/mobile-java) for every requested ABI. The crate
 # is deliberately dependency-free, so plain `cargo build` cross-compiles
 # with NO Android SDK, NO JDK, NO aapt2/d8 — only `rustup target add`.
-# Artifacts: Build/android/<abi>/libdayzmc_mobile_java.{a,rlib}
+# Artifacts: Build/android/<abi>/libdayzmc_mobile_java.{a,rlib} — Rust only.
+# When an Android NDK is present (ANDROID_HOME/ndk or FOLAMC_ANDROID_NDK),
+# the build ALSO produces libdayzmc_mobile_java.so via
+# `cargo rustc -- --crate-type cdylib` with the NDK clang — the shared
+# object an APK embeds under lib/<abi>/ (the Astral-ports APK flow).
+#
+# The failure users kept hitting was the silenced `rustup target add`
+# (no rustup on PATH, or a network hiccup): the build then ran anyway and
+# died with E0463 "can't find crate for std". The target install is now
+# VERIFIED before building, with the exact fix command printed when it
+# cannot run.
 # ---------------------------------------------------------------------------
+
+# Make sure $abi (a rust target triple) is installed. Errors carry the exact
+# command the user can run by hand.
+function Ensure-AndroidTarget($abi) {
+    # Under $ErrorActionPreference = 'Stop', invoking a missing native
+    # command throws — so the PATH check comes before any rustup call.
+    if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
+        Note "android: rustup was not found on PATH — install Rust through rustup: https://rustup.rs"
+        Note "android: (a cargo installed without rustup cannot cross-build)"
+        Note "android: then install the target with:  rustup target add $abi"
+        return $false
+    }
+    $installed = & rustup target list --installed 2>$null
+    if ($LASTEXITCODE -eq 0 -and ($installed -match [regex]::Escape($abi))) {
+        return $true
+    }
+    Say "==> android: installing the missing rustup target: $abi"
+    & rustup target add $abi
+    if ($LASTEXITCODE -ne 0) {
+        Note "android: 'rustup target add $abi' failed — check the network and try again."
+        Note "android: or run it yourself first:  rustup target add $abi"
+        return $false
+    }
+    $installed = & rustup target list --installed 2>$null
+    if ($LASTEXITCODE -ne 0 -or -not ($installed -match [regex]::Escape($abi))) {
+        Note "android: the install finished but the target is still missing — rerun:"
+        Note "android:   rustup target add $abi"
+        return $false
+    }
+    return $true
+}
+
+# Find an NDK clang for a triple: FOLAMC_ANDROID_NDK (the ndk dir) or the
+# first NDK under ANDROID_HOME. Returns the clang wrapper path, or ''.
+function Find-AndroidClang($triple) {
+    $ndk = $env:FOLAMC_ANDROID_NDK
+    if (-not $ndk -and $env:ANDROID_HOME -and (Test-Path (Join-Path $env:ANDROID_HOME 'ndk'))) {
+        $first = Get-ChildItem (Join-Path $env:ANDROID_HOME 'ndk') -Directory |
+            Select-Object -First 1
+        if ($first) { $ndk = $first.FullName }
+    }
+    if (-not $ndk) { return '' }
+    $binRoot = Join-Path $ndk 'toolchains/llvm/prebuilt'
+    if (-not (Test-Path $binRoot)) { return '' }
+    $bin = Get-ChildItem $binRoot -Directory |
+        ForEach-Object { Join-Path $_.FullName 'bin' } |
+        Where-Object { Test-Path $_ } |
+        Select-Object -First 1
+    if (-not $bin) { return '' }
+    # <triple><api>-clang wrappers; the sort picks the highest API level.
+    $clang = Get-ChildItem $bin -Filter "$triple-*-clang" -File -ErrorAction SilentlyContinue |
+        Sort-Object Name | Select-Object -Last 1
+    if ($clang) { return $clang.FullName }
+    return ''
+}
 
 function Build-Android {
     foreach ($abi in $AndroidAbis) {
-        & rustup target add $abi *> $null
+        if (-not (Ensure-AndroidTarget $abi)) {
+            Note "android: build failed for $abi (the rustup target is not installed)"
+            return $false
+        }
         Say "==> android: cargo build --target $abi --release (dayzmc-mobile-java)"
         $mobileJava = Join-Path $Root 'src/android/lib/mobile-java'
         Push-Location $mobileJava
@@ -274,7 +342,7 @@ function Build-Android {
         $outdir = Join-Path $Root "Build/android/$abi"
         New-Item -ItemType Directory -Force -Path $outdir | Out-Null
         $artifacts = Get-ChildItem (Join-Path $mobileJava "target/$abi/release/*") `
-            -Include 'libdayzmc_mobile_java.a', 'libdayzmc_mobile_java.rlib' `
+            -Include 'libdayzmc_mobile_java.a', 'libdayzmc_mobile_java.so', 'libdayzmc_mobile_java.rlib' `
             -File -ErrorAction SilentlyContinue
         if (-not $artifacts) {
             Note "android: no library artifacts for $abi"
@@ -284,7 +352,37 @@ function Build-Android {
             Copy-Item $artifact.FullName $outdir -Force
             Say "    -> Build/android/$abi/$($artifact.Name)"
         }
+
+        # Optional shared object: needs an NDK clang (bionic link). The
+        # APK flow (Astral-ports) always has one; without it the .a/.rlib
+        # artifacts above still ship and the Rust-only promise holds.
+        $clang = Find-AndroidClang $abi
+        if ($clang) {
+            Say "==> android: cargo rustc --target $abi --release --crate-type cdylib (.so via NDK clang)"
+            $soBuilt = $false
+            Push-Location $mobileJava
+            try {
+                & cargo rustc --target $abi --release -- --crate-type cdylib "-C linker=$clang"
+                if ($LASTEXITCODE -eq 0) { $soBuilt = $true }
+            }
+            finally { Pop-Location }
+            if ($soBuilt) {
+                $so = Join-Path $mobileJava "target/$abi/release/libdayzmc_mobile_java.so"
+                if (Test-Path $so) {
+                    Copy-Item $so $outdir -Force
+                    Say "    -> Build/android/$abi/libdayzmc_mobile_java.so"
+                }
+            } else {
+                Note "android: the .so build failed for $abi (the .a/.rlib artifacts are still copied)"
+            }
+        } else {
+            Note "android: no Android NDK found — built .a/.rlib only (the .so the APK embeds needs an NDK clang; Astral-ports' flow has one)"
+        }
     }
+    # The launcher UI itself cannot be an APK (gpui-kit ships desktop/web
+    # backends only) — the Android launcher app is assembled by the
+    # Astral-ports project, which links these libraries into it.
+    Note "android: the launcher APK is assembled by github.com/Fola-Org/Astral-ports"
     return $true
 }
 

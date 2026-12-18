@@ -14,8 +14,12 @@ publish = false
 
 [lib]
 path = "src/lib.rs"
-# rlib for `cargo check` everywhere + staticlib so an Android app (the future
-# launcher APK) can link the runtime library straight from this build.
+# rlib for `cargo check` everywhere + staticlib so an Android app can link
+# the runtime straight from this build. The cdylib form
+# (libdayzmc_mobile_java.so, what an APK embeds under lib/<abi>/) is built
+# on demand by the build scripts with `cargo rustc -- --crate-type cdylib`
+# — it needs an NDK clang to link against bionic, so it is NOT a default
+# crate-type (the default build must stay Rust-only, no NDK).
 crate-type = ["rlib", "staticlib"]
 
 # Standalone crate: it is NOT part of the launcher's workspace (the root
