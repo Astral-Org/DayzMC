@@ -5,6 +5,8 @@ use gpui_kit_material::{
     theme,
 };
 
+use crate::lib::javaclient::settings::theme_scheme_of;
+use crate::launcher::data;
 use crate::ui::root::RootView;
 
 pub fn run() -> Result<()> {
@@ -22,8 +24,14 @@ pub fn run() -> Result<()> {
             gpui_kit::init(cx);
             gpui_kit_material::init(cx);
 
-            // Initialize the dark theme
-            let scheme = ThemeId::Baseline.scheme(ThemeMode::Dark, Contrast::Standard);
+            // Initialize the theme from the persisted Appearance settings
+            // (Settings ▸ Appearance can retarget it live afterwards).
+            let scheme = data::load_settings()
+                .ok()
+                .map(|s| theme_scheme_of(&s))
+                .unwrap_or_else(|| {
+                    ThemeId::Baseline.scheme(ThemeMode::Dark, Contrast::Standard)
+                });
             theme::init_component_theme(scheme, 1.0, cx);
 
             // QoL: "Press N to quick create an instance" (Java client Home).

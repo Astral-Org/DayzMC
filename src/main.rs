@@ -92,7 +92,22 @@ fn resolve_filter() -> String {
         _ => None,
     };
 
-    std::env::var("RUST_LOG").ok().or(from_tag).unwrap_or_else(|| default_filter.to_string())
+    // Settings ▸ Advanced ▸ Verbose launcher logging (Settings writes this
+    // into settings.json; the env tags above still take priority).
+    let from_settings = if launcher::data::load_settings()
+        .map(|s| s.advanced.verbose_logging)
+        .unwrap_or(false)
+    {
+        Some("warn,dayz_horizon_m3=debug".to_string())
+    } else {
+        None
+    };
+
+    std::env::var("RUST_LOG")
+        .ok()
+        .or(from_tag)
+        .or(from_settings)
+        .unwrap_or_else(|| default_filter.to_string())
 }
 
 fn main() -> Result<()> {

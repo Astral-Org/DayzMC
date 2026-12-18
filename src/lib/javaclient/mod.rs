@@ -28,9 +28,11 @@ use std::ops::Range;
 
 mod dialogs;
 mod home_bg;
+pub(crate) mod settings;
 mod skin3d;
 mod skins;
 use dialogs::JavaDialogs;
+use settings::SettingsState;
 use skin3d::SkinTexture;
 use skins::SkinState;
 
@@ -354,6 +356,9 @@ pub struct JavaClientView {
 
     dialogs: JavaDialogs,
     skin_state: SkinState,
+    // The fullscreen Settings page (three groups; see `settings`).
+    settings: SettingsState,
+    settings_panel_t: M3Motion,
     // M3E rotating shape background, animated on the Home tab only.
     home_bg: home_bg::HomeBackground,
     entrance_hero: M3Motion,
@@ -600,10 +605,24 @@ fn catalog_card(row: &CatalogRowVm, index: usize, view: WeakEntity<JavaClientVie
 impl JavaClientView {
     pub fn new(parent: WeakEntity<RootView>, cx: &mut Context<Self>) -> Self {
         let now = 0.0;
+        // Settings first: the landing page, the version-picker defaults and
+        // the startup catalog fetch all read the persisted preferences.
+        let stored = crate::launcher::data::load_settings().unwrap_or_default();
+        let landing_nav = if stored.behavior.default_page == "discover" {
+            1
+        } else {
+            0
+        };
         let catalog = catalog::load_cached();
         let mut dialogs = JavaDialogs::new(now);
         if let Some(version) = catalog.versions.iter().find(|v| v.kind == "release") {
             dialogs.game_version = version.id.clone();
+        }
+        // Advanced: open the version picker with Snapshots visible when the
+        // preference says so.
+        if stored.advanced.show_snapshots_default {
+            dialogs.version_show_snapshot = true;
+            dialogs.version_choices_dirty = true;
         }
 
         let icon_queue: Arc<(Mutex<VecDeque<String>>, Condvar)> =
@@ -689,7 +708,8 @@ impl JavaClientView {
         let mut view = Self {
             parent,
             start_time: Instant::now(),
-            selected_nav: 0,
+            // Behavior: the persisted landing page (Home by default).
+            selected_nav: landing_nav,
             dropdown_open: false,
             discover_source: CatalogSource::Modrinth,
             discover_tab: 0,
@@ -728,6 +748,8 @@ impl JavaClientView {
             content_anim_start_ms: now,
             dialogs,
             skin_state: SkinState::new(now),
+            settings: SettingsState::new(stored),
+            settings_panel_t: M3Motion::spatial(0.0, now),
             home_bg: home_bg::HomeBackground::new(0x2A10_F3C1 & 0xFFFF, now),
             entrance_hero: M3Motion::spatial(0.0, now),
             entrance_footer: M3Motion::spatial(0.0, now),
@@ -757,7 +779,18 @@ impl JavaClientView {
         })
         .detach();
 
-        view.start_fetch(cx);
+        // Startup fetch gating: work-offline starts from the disk cache and
+        // auto-update-off keeps Discover on cached data until an explicit
+        // "Fetch again" (Troubleshooting / the Discover empty state).
+        if view.settings.data.advanced.work_offline {
+            view.fetch_started = true;
+            tracing::info!("Work offline: starting from the cached catalog data");
+        } else if !view.settings.data.auto_update {
+            view.fetch_started = true;
+            tracing::info!("Auto-update off: catalogs stay cached until a manual fetch");
+        } else {
+            view.start_fetch(cx);
+        }
         view
     }
 
@@ -1103,6 +1136,14 @@ impl JavaClientView {
         if self.tick_dialogs(now_ms) {
             animating = true;
         }
+        // The Settings page entrance spring (sampled every frame while
+        // the page is open).
+        if self.settings.open {
+            let _ = self.settings_panel_t.sample(now_ms);
+            if self.settings_panel_t.unsettled {
+                animating = true;
+            }
+        }
         // The 3D skin preview's idle spin only ticks while the Skins tab is
         // visible — no animation frames are burned on other tabs.
         if self.selected_nav == 2 && self.skin_state.is_animating(now_ms) {
@@ -1298,8 +1339,8 @@ impl JavaClientView {
                     .child(
                         IconButton::new("java-settings", button_icon("settings"), "Settings")
                             .button_size(ButtonSize::Small)
-                            .on_click(cx.listener(|_, _, _, _| {
-                                tracing::info!("Settings clicked");
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_settings(this.settings.section, cx);
                             })),
                     )
                     .child(
@@ -2596,6 +2637,14 @@ impl Render for JavaClientView {
         } else {
             div().into_any_element()
         };
+        // Fullscreen Settings page: mounts between the client content and
+        // the dialogs, so the account manager (opened from Settings ▸ Account)
+        // still paints above it.
+        let settings_page = if self.settings.open {
+            self.render_settings(window, cx).into_any_element()
+        } else {
+            div().into_any_element()
+        };
 
         div()
             .size_full()
@@ -2612,6 +2661,7 @@ impl Render for JavaClientView {
                     && !this.dialogs.import_open
                     && !this.dialogs.account_open
                     && !this.dialogs.icon_editor_open
+                    && !this.settings.open
                 {
                     this.open_create_dialog(cx);
                 }
@@ -2632,6 +2682,7 @@ impl Render for JavaClientView {
                             .child(center),
                     ),
             )
+            .child(settings_page)
             .child(create_dialog)
             .child(import_dialog)
             .child(icon_editor_dialog)

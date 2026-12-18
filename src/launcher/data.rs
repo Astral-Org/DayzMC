@@ -503,8 +503,147 @@ pub fn ensure_initialized() -> Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// Legacy settings.json (kept for settings persistence)
+// settings.json — the launcher's persistent settings (old fields kept for
+// compatibility; every new block is serde-defaulted so an existing
+// settings.json written by an older build still loads).
 // ---------------------------------------------------------------------------
+
+/// Appearance: the Material palette + mode + contrast painted by the kit.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AppearanceSettings {
+    /// Material palette id ("baseline", "expressive", …).
+    pub theme: String,
+    /// "light" | "dark".
+    pub mode: String,
+    /// "standard" | "medium" | "high".
+    pub contrast: String,
+}
+
+impl Default for AppearanceSettings {
+    fn default() -> Self {
+        Self {
+            theme: "baseline".into(),
+            mode: "dark".into(),
+            contrast: "standard".into(),
+        }
+    }
+}
+
+/// Launch behavior: what the client does when it opens / launches a game.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct BehaviorSettings {
+    /// Landing page after login: "home" | "discover".
+    pub default_page: String,
+    /// Keep the launcher window open after launching the game (the launch
+    /// pipeline reads this when it lands).
+    pub keep_open_on_launch: bool,
+}
+
+impl Default for BehaviorSettings {
+    fn default() -> Self {
+        Self {
+            default_page: "home".into(),
+            keep_open_on_launch: true,
+        }
+    }
+}
+
+/// Advanced features: power-user switches.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct AdvancedSettings {
+    /// Work offline: start with only the cached catalog data, no network
+    /// fetches until the user asks for them.
+    pub work_offline: bool,
+    /// Debug-level launcher logging (applied on the next start).
+    pub verbose_logging: bool,
+    /// The game version picker opens with Snapshots visible too.
+    pub show_snapshots_default: bool,
+}
+
+/// Java engine launch options (read by the Java launch pipeline).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct JavaSettings {
+    /// Custom java executable path ("" = auto-detect JAVA_HOME/PATH).
+    pub java_path: String,
+    /// Pick a detected runtime automatically over the custom path.
+    pub auto_pick_runtime: bool,
+    /// Minimum heap (-Xms), MB.
+    pub min_memory_mb: u32,
+    /// Maximum heap (-Xmx), MB.
+    pub max_memory_mb: u32,
+    /// PermGen / metaspace for legacy Java 8 setups, MB (0 = default).
+    pub perm_gen_mb: u32,
+    /// Ignore the custom memory values and use the Java default.
+    pub memory_auto: bool,
+    /// Game window size.
+    pub window_width: u32,
+    pub window_height: u32,
+    /// Extra JVM launch args, space separated.
+    pub custom_args: String,
+    /// Optional launch wrapper command that wraps the java invocation
+    /// (e.g. "prime-run", "gamescope --").
+    pub launch_wrapper: String,
+    /// Wrap the game in MangoHUD on Linux.
+    pub mangohud: bool,
+    /// Launch-time plugin jars/paths, comma separated.
+    pub plugins: String,
+}
+
+impl Default for JavaSettings {
+    fn default() -> Self {
+        Self {
+            java_path: String::new(),
+            auto_pick_runtime: true,
+            min_memory_mb: 512,
+            max_memory_mb: 4096,
+            perm_gen_mb: 256,
+            memory_auto: true,
+            window_width: 854,
+            window_height: 480,
+            custom_args: String::new(),
+            launch_wrapper: String::new(),
+            mangohud: false,
+            plugins: String::new(),
+        }
+    }
+}
+
+/// Rust engine (mobile) options — renderer ids follow the Zalith launcher
+/// (opengles2 / opengles3 / vulkan_zink / gallium_virgl / …).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct RustEngineSettings {
+    /// Zalith-style renderer id ("opengles2" is the default).
+    pub renderer: String,
+    /// Render resolution scale, percent (100 = native).
+    pub resolution_scale: u32,
+    /// Memory allocation for the engine, MB.
+    pub memory_mb: u32,
+    /// Extra engine JVM-style args.
+    pub jvm_args: String,
+    /// Isolate each instance's working directory.
+    pub version_isolation: bool,
+    /// Skip the engine's game integrity check.
+    pub skip_integrity_check: bool,
+    /// Pick the java runtime for the engine automatically.
+    pub auto_pick_java_runtime: bool,
+    /// Extra renderer env overrides, KEY=VALUE per line.
+    pub renderer_env: String,
+}
+
+impl Default for RustEngineSettings {
+    fn default() -> Self {
+        Self {
+            renderer: "opengles2".into(),
+            resolution_scale: 100,
+            memory_mb: 4096,
+            jvm_args: String::new(),
+            version_isolation: false,
+            skip_integrity_check: false,
+            auto_pick_java_runtime: true,
+            renderer_env: String::new(),
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct LauncherSettings {
@@ -512,6 +651,16 @@ pub struct LauncherSettings {
     pub version: Option<String>,
     pub game_args: String,
     pub auto_update: bool,
+    #[serde(default)]
+    pub appearance: AppearanceSettings,
+    #[serde(default)]
+    pub behavior: BehaviorSettings,
+    #[serde(default)]
+    pub advanced: AdvancedSettings,
+    #[serde(default)]
+    pub java: JavaSettings,
+    #[serde(default)]
+    pub rust_engine: RustEngineSettings,
 }
 
 impl Default for LauncherSettings {
@@ -521,6 +670,11 @@ impl Default for LauncherSettings {
             version: None,
             game_args: String::new(),
             auto_update: true,
+            appearance: AppearanceSettings::default(),
+            behavior: BehaviorSettings::default(),
+            advanced: AdvancedSettings::default(),
+            java: JavaSettings::default(),
+            rust_engine: RustEngineSettings::default(),
         }
     }
 }
