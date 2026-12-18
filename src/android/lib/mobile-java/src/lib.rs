@@ -13,7 +13,9 @@
 //! 4. [`bridge`] — the JNI surface that creates the JVM in-process and hands
 //!    it the Android surface;
 //! 5. [`render`] — the graphics translation backend (gl4es / ANGLE / Zink);
-//! 6. [`input`] — touch/key/gamepad events and virtual control profiles.
+//! 6. [`input`] — touch/key/gamepad events and virtual control profiles;
+//! 7. [`jni`] — the two exported entry points the Android shell actually
+//!    calls (`org.fola.folamc.Engine`), plus the probe report they serve.
 //!
 //! P0 is a pure model crate (no I/O, no FFI): every type here is the
 //! contract the P1–P5 implementations must satisfy.
@@ -21,6 +23,7 @@
 pub mod bridge;
 pub mod catalog;
 pub mod input;
+pub mod jni;
 pub mod provision;
 pub mod render;
 pub mod runtime;
@@ -28,6 +31,7 @@ pub mod runtime;
 pub use bridge::{BridgeError, JniBridge, SurfaceHandle};
 pub use catalog::{CatalogEntry, JavaFeatureLevel, RuntimeCatalog};
 pub use input::{ControlButton, ControlProfile, InputBridge, InputEvent, InputKind};
+pub use jni::{engine_version, probe_text};
 pub use provision::{BundleLayout, Checksum, ProvisionError};
 pub use render::{RendererBackend, RendererChoice, RendererSupport};
 pub use runtime::{JvmOptions, JvmSpec, JreRuntime, MemorySize};
