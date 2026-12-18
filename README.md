@@ -1,6 +1,6 @@
 <div align="center">
 
-<img width="640" alt="Fola Banner" src="https://github.com/Astral-Org/DayzMC/blob/main/assets/Fola_pink_nobg.png?raw=true" />
+<img width="640" alt="Fola Banner" src="https://github.com/Astral-Org/DayzMC/blob/main/assets/fola_pink_nobg.png?raw=true" />
 
 # DayzMC
 
