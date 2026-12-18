@@ -2706,7 +2706,7 @@ impl JavaClientView {
             })
     }
 
-    /// Fullscreen game-version picker (Horizon-mobile style): every version
+    /// Fullscreen game-version picker: every version
     /// the manifest has is listed — no truncation, no "search to narrow"
     /// hint. Search stays as an optional filter.
     pub(super) fn render_version_picker(

@@ -2417,53 +2417,81 @@ impl JavaClientView {
     fn render_placeholder_tab(&mut self, now_ms: f64, title: &str, subtitle: &str, icon_name: &str, now: &str, cx: &mut Context<Self>) -> AnyElement {
         let _ = cx;
         let p = self.content_anim_progress(now_ms, 0).1.clamp(0.0, 1.0);
+        // Same page anatomy as the other tabs: header row (title + support
+        // line) top-left, then the empty-state icon centered in the
+        // remaining space — instead of a lone floating card with the text
+        // repeated twice.
+        let header = div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_end()
+            .justify_between()
+            .gap(rem(12.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        m3_type(div(), TypeRole::HeadlineSmall)
+                            .text_color(color(ColorRole::ON_SURFACE))
+                            .child(title.to_string()),
+                    )
+                    .child(
+                        m3_type(div(), TypeRole::BodyMedium)
+                            .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                            .child(subtitle.to_string()),
+                    ),
+            );
         div()
             .flex_1()
             .min_w_0()
             .h_full()
             .flex()
-            .items_center()
-            .justify_center()
+            .flex_col()
             .bg(color(ColorRole::SURFACE))
+            // Same page padding as Discover/Skins.
             .px(rem(24.0))
+            .pt(rem(20.0))
+            .gap(rem(12.0))
             .child(
                 div()
-                    .opacity(p)
-                    .mt(px(12.0 * (1.0 - p)))
+                    .opacity((0.35 + 0.65 * p).clamp(0.0, 1.0))
+                    .child(header),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .child(
-                        MaterialCard::new(format!("java-placeholder-{now}"), CardVariant::Filled)
-                            .rounded(px(28.0))
-                            .p(rem(28.0))
+                        div()
+                            .opacity(p)
+                            .mt(px(12.0 * (1.0 - p)))
                             .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .gap(rem(10.0))
-                                    .child(
-                                        div()
-                                            .size(px(64.0))
-                                            .rounded(px(22.0))
-                                            .bg(color(ColorRole::SECONDARY_CONTAINER))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .child(role_icon(
-                                                icon_name,
-                                                32.0,
-                                                ColorRole::ON_SECONDARY_CONTAINER,
-                                            )),
-                                    )
-                                    .child(
-                                        m3_type(div(), TypeRole::TitleLarge)
-                                            .text_color(color(ColorRole::ON_SURFACE))
-                                            .child(title.to_string()),
-                                    )
-                                    .child(
-                                        m3_type(div(), TypeRole::BodyMedium)
-                                            .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                                            .child(subtitle.to_string()),
-                                    ),
+                                MaterialCard::new(
+                                    format!("java-placeholder-{now}"),
+                                    CardVariant::Filled,
+                                )
+                                .rounded(px(28.0))
+                                .p(rem(28.0))
+                                .child(
+                                    div()
+                                        .size(px(64.0))
+                                        .rounded(px(22.0))
+                                        .bg(color(ColorRole::SECONDARY_CONTAINER))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(role_icon(
+                                            icon_name,
+                                            32.0,
+                                            ColorRole::ON_SECONDARY_CONTAINER,
+                                        )),
+                                ),
                             ),
                     ),
             )
@@ -2515,7 +2543,15 @@ impl Render for JavaClientView {
         // perf/2: build each dialog tree only while it is open — previously all
         // three were built every frame even when hidden (the icon editor alone
         // builds 36 tiles per frame).
-        let create_dialog = if self.dialogs.create_open {
+        //
+        // The fullscreen game-version picker comes from the create dialog, but
+        // MaterialDialog's modal layer always paints ABOVE normal content —
+        // so the picker would end up BEHIND the dialog it was opened from
+        // (picture 5). While the picker is open the create dialog is simply
+        // not mounted; when the picker closes, the dialog is right back.
+        let create_dialog = if self.dialogs.create_open
+            && !self.dialogs.version_picker_open
+        {
             self.render_create_dialog(window, cx).into_any_element()
         } else {
             div().into_any_element()
