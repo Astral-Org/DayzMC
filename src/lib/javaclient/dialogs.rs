@@ -445,8 +445,9 @@ impl JavaClientView {
     }
 
     /// Start the Microsoft device-code flow to add another account. Results
-    /// land in the dialog through the CODE/STATUS/SIGNED_IN protocol.
-    fn start_add_account(&mut self, cx: &mut Context<Self>) {
+    /// land in the CODE/STATUS/SIGNED_IN protocol state (rendered by both
+    /// the account dialog and the Settings ▸ Account section).
+    pub(super) fn start_add_account(&mut self, cx: &mut Context<Self>) {
         if self.dialogs.add_account_busy {
             return;
         }
@@ -520,7 +521,7 @@ impl JavaClientView {
     }
 
     /// Make a saved account the active profile.
-    fn switch_account(&mut self, name: String, cx: &mut Context<Self>) {
+    pub(super) fn switch_account(&mut self, name: String, cx: &mut Context<Self>) {
         match crate::launcher::data::switch_active_account(&name) {
             Ok(()) => {
                 self.set_notice(format!("Switched to {name}"), false, cx);
@@ -1276,12 +1277,13 @@ impl JavaClientView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let view = cx.entity().downgrade();
-        let has_ms = crate::launcher::data::has_microsoft_account();
+        let has_premium = crate::launcher::data::has_premium_account();
         let status = crate::launcher::data::account_status();
 
         let username = crate::launcher::data::active_username().unwrap_or_else(|| "Not signed in".into());
         let kind_label = match crate::launcher::data::active_account_kind() {
             Some("microsoft") => "Microsoft account",
+            Some("elyby") => "Ely.By account",
             Some("offline") => "Offline profile",
             _ => "No active session",
         };
@@ -1368,7 +1370,7 @@ impl JavaClientView {
         } else {
             for (idx, (name, kind)) in accounts.iter().enumerate() {
                 let is_active = active.as_deref() == Some(name.as_str());
-                let is_ms = *kind == "microsoft";
+                let is_ms = *kind == "microsoft" || *kind == "elyby";
                 let row_view = view.clone();
                 let row_name = name.clone();
                 accounts_list = accounts_list.child(
@@ -1430,7 +1432,11 @@ impl JavaClientView {
                                 .child(
                                     m3_type(div(), TypeRole::LabelSmall)
                                         .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                                        .child(if is_ms { "Microsoft" } else { "Offline" }),
+                                        .child(match *kind {
+                                            "microsoft" => "Microsoft",
+                                            "elyby" => "Ely.By",
+                                            _ => "Offline",
+                                        }),
                                 )
                                 .when(is_active, |el| {
                                     el.child(role_icon("check", 18.0, ColorRole::PRIMARY))
@@ -1521,7 +1527,7 @@ impl JavaClientView {
         };
 
         // ── Offline mode (unlocked by a Microsoft account) ───────────────
-        let offline_section: AnyElement = if has_ms {
+        let offline_section: AnyElement = if has_premium {
             let input = self.ensure_offline_name_input(window, cx);
             div()
                 .flex()
@@ -1578,9 +1584,9 @@ impl JavaClientView {
                                     m3_type(div(), TypeRole::BodySmall)
                                         .text_color(color(ColorRole::ON_SURFACE_VARIANT))
                                         .child(
-                                            "Sign in with a Microsoft account first; \
-                                             offline mode unlocks after that.",
-                                        ),
+                                            "Sign in with a Microsoft or Ely.By \
+                                             account first; offline mode unlocks \
+                                             after that.",                                        ),
                                 ),
                         ),
                 )
@@ -1619,7 +1625,7 @@ impl JavaClientView {
                     this.update_profile(cx);
                 })),
         );
-        if has_ms {
+        if has_premium {
             dialog = dialog.action(
                 material_button("java-account-offline", ButtonVariant::Filled)
                     .icon(button_icon("cloud_off"))

@@ -275,6 +275,14 @@ pub(super) struct SettingsState {
     /// Engine memory + resolution-scale sliders.
     pub rust_mem_slider: Option<Entity<SliderState>>,
     pub res_scale_slider: Option<Entity<SliderState>>,
+
+    // ── Account manager (Settings ▸ Account) ─────────────────────────────
+    /// Ely.By sign-in form + offline profile name.
+    pub ely_user_input: Option<Entity<InputState>>,
+    pub ely_pass_input: Option<Entity<InputState>>,
+    pub ely_otp_input: Option<Entity<InputState>>,
+    pub ely_busy: bool,
+    pub offline_name_input: Option<Entity<InputState>>,
 }
 
 impl SettingsState {
@@ -305,6 +313,11 @@ impl SettingsState {
             rust_env_input: None,
             rust_mem_slider: None,
             res_scale_slider: None,
+            ely_user_input: None,
+            ely_pass_input: None,
+            ely_otp_input: None,
+            ely_busy: false,
+            offline_name_input: None,
         }
     }
 
@@ -328,6 +341,11 @@ impl SettingsState {
         self.rust_env_input = None;
         self.rust_mem_slider = None;
         self.res_scale_slider = None;
+        self.ely_user_input = None;
+        self.ely_pass_input = None;
+        self.ely_otp_input = None;
+        self.ely_busy = false;
+        self.offline_name_input = None;
     }
 }
 
@@ -675,6 +693,126 @@ impl JavaClientView {
         cx.notify();
     }
 
+    // ── Account actions (Settings ▸ Account) ──────────────────────────────────
+
+    /// Sign in with Ely.By on the background executor (Yggdrasil
+    /// username+password, optional OTP). On success the account is saved
+    /// into the Users store and becomes the active profile.
+    pub(super) fn submit_elyby_login(&mut self, cx: &mut Context<Self>) {
+        if self.settings.ely_busy {
+            return;
+        }
+        let username = self
+            .settings
+            .ely_user_input
+            .as_ref()
+            .map(|i| i.read(cx).value().trim().to_string())
+            .unwrap_or_default();
+        let password = self
+            .settings
+            .ely_pass_input
+            .as_ref()
+            .map(|i| i.read(cx).value().to_string())
+            .unwrap_or_default();
+        let otp = self
+            .settings
+            .ely_otp_input
+            .as_ref()
+            .map(|i| i.read(cx).value().trim().to_string())
+            .unwrap_or_default();
+        if username.is_empty() || password.is_empty() {
+            self.settings.status =
+                Some(("Enter your Ely.By username and password first.".to_string(), true));
+            cx.notify();
+            return;
+        }
+        self.settings.ely_busy = true;
+        self.settings.status = Some(("Signing in to Ely.by…".to_string(), false));
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::launcher::elyby::authenticate_blocking(&username, &password, &otp)
+                        .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.settings.ely_busy = false;
+                match result {
+                    Ok(session) => {
+                        let name = session.name.clone();
+                        if let Err(e) = crate::launcher::data::save_elyby_session(
+                            &session.name,
+                            &session.access_token,
+                            &session.client_token,
+                            &session.uuid,
+                        ) {
+                            tracing::error!("Could not save the Ely.By session: {e}");
+                            this.settings.status =
+                                Some((format!("Could not save the session: {e}"), true));
+                        } else {
+                            let _ = crate::launcher::data::switch_active_account(&name);
+                            tracing::info!("Signed in to Ely.by as {name}");
+                            this.settings.status =
+                                Some((format!("Signed in to Ely.by as {name}."), false));
+                            // Clear the form (passwords never persist).
+                            this.settings.reset_live_controls();
+                        }
+                    }
+                    Err(e) => {
+                        tracing::error!("Ely.By sign-in failed: {e}");
+                        this.settings.status =
+                            Some((format!("Ely.By sign-in failed: {e}"), true));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Add an offline profile from the settings page — the same flow as the
+    /// account manager dialog, reading the settings-page input.
+    pub(super) fn submit_offline_profile(&mut self, cx: &mut Context<Self>) {
+        let name = self
+            .settings
+            .offline_name_input
+            .as_ref()
+            .map(|i| i.read(cx).value().trim().to_string())
+            .unwrap_or_default();
+        if name.is_empty() {
+            self.settings.status =
+                Some(("Enter a username for the offline profile.".to_string(), true));
+            cx.notify();
+            return;
+        }
+        let session = crate::launcher::auth::AuthSession {
+            mc_access_token: String::new(),
+            ms_refresh_token: String::new(),
+            username: name.clone(),
+            uuid: uuid::Uuid::new_v4().to_string(),
+            expires_at: 0,
+        };
+        if let Err(e) = crate::launcher::auth::save_session(&session) {
+            self.settings.status =
+                Some((format!("Could not save the session: {e}"), true));
+            cx.notify();
+            return;
+        }
+        if let Err(e) =
+            crate::launcher::data::save_offline_session(&name, &session.uuid)
+        {
+            self.settings.status =
+                Some((format!("Could not save the offline account: {e}"), true));
+            cx.notify();
+            return;
+        }
+        tracing::info!("Switched to offline session for {name}");
+        self.settings.status = Some((format!("Playing offline as {name}."), false));
+        cx.notify();
+    }
+
     // ── Java settings actions ───────────────────────────────────────────────
 
     /// Probe the configured / detected java runtime and capture its
@@ -1003,7 +1141,7 @@ impl JavaClientView {
             .unwrap_or("Settings");
 
         let pane = match section {
-            SECTION_ACCOUNT => self.render_settings_account(cx),
+            SECTION_ACCOUNT => self.render_settings_account(window, cx),
             SECTION_APPEARANCE => self.render_settings_appearance(cx),
             SECTION_LAUNCH => self.render_settings_launch(cx),
             SECTION_ADVANCED => self.render_settings_advanced(cx),
@@ -1040,19 +1178,25 @@ impl JavaClientView {
             .into_any_element()
     }
 
-    // ── Section: Account (summary; the full flows land with Ely.By) ─────────
+    // ── Section: Account — the full in-page account manager ─────────────────
 
-    fn render_settings_account(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_settings_account(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let username =
             crate::launcher::data::active_username().unwrap_or_else(|| "Not signed in".into());
         let kind_label = match crate::launcher::data::active_account_kind() {
             Some("microsoft") => "Microsoft account",
+            Some("elyby") => "Ely.By account",
             Some("offline") => "Offline profile",
             _ => "No active session",
         };
         let status = crate::launcher::data::account_status();
-        let saved = crate::launcher::data::saved_accounts();
+        let has_premium = crate::launcher::data::has_premium_account();
 
+        // ── Profile card ─────────────────────────────────────────────────
         let profile = MaterialCard::new("java-set-account-profile", CardVariant::Filled)
             .rounded(px(16.0))
             .w_full()
@@ -1121,50 +1265,364 @@ impl JavaClientView {
                     ),
             );
 
-        let body = div()
+        // ── Saved accounts (click to switch) ──────────────────────────────
+        let accounts = crate::launcher::data::saved_accounts();
+        let active = crate::launcher::data::active_username();
+        let mut accounts_list = div().flex().flex_col().gap(px(6.0));
+        if accounts.is_empty() {
+            accounts_list = accounts_list.child(
+                m3_type(div(), TypeRole::BodySmall)
+                    .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                    .child("No saved accounts yet — add one below."),
+            );
+        } else {
+            for (idx, (name, kind)) in accounts.iter().enumerate() {
+                let is_active = active.as_deref() == Some(name.as_str());
+                let row_view = cx.entity().downgrade();
+                let row_name = name.clone();
+                accounts_list = accounts_list.child(
+                    MaterialCard::new(
+                        format!("java-set-account-row-{idx}"),
+                        CardVariant::Filled,
+                    )
+                    .rounded(px(14.0))
+                    .selected(is_active)
+                    .w_full()
+                    .px(rem(10.0))
+                    .py(px(8.0))
+                    .accessibility_label(name.clone())
+                    .on_click(move |_, _window, cx| {
+                        let _ = row_view.update(cx, |this, cx| {
+                            this.switch_account(row_name.clone(), cx);
+                        });
+                    })
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(rem(10.0))
+                            .child(
+                                div()
+                                    .size(px(30.0))
+                                    .rounded_full()
+                                    .bg(color(if *kind == "offline" {
+                                        ColorRole::TERTIARY_CONTAINER
+                                    } else {
+                                        ColorRole::SECONDARY_CONTAINER
+                                    }))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        m3_type(div(), TypeRole::LabelLarge)
+                                            .text_color(color(if *kind == "offline" {
+                                                ColorRole::ON_TERTIARY_CONTAINER
+                                            } else {
+                                                ColorRole::ON_SECONDARY_CONTAINER
+                                            }))
+                                            .child(
+                                                name.chars()
+                                                    .next()
+                                                    .map(|c| c.to_uppercase().to_string())
+                                                    .unwrap_or_else(|| "?".into()),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                m3_type(div(), TypeRole::BodyMedium)
+                                    .text_color(color(ColorRole::ON_SURFACE))
+                                    .truncate()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(name.clone()),
+                            )
+                            .child(
+                                m3_type(div(), TypeRole::LabelSmall)
+                                    .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                                    .child(match *kind {
+                                        "microsoft" => "Microsoft",
+                                        "elyby" => "Ely.By",
+                                        _ => "Offline",
+                                    }),
+                            )
+                            .when(is_active, |el| {
+                                el.child(role_icon("check", 18.0, ColorRole::PRIMARY))
+                            }),
+                    ),
+                );
+            }
+        }
+        let saved_block = settings_block(
+            "java-set-accounts-block",
+            "manage_accounts",
+            "Accounts",
+            "Every saved profile — click one to make it the active account.",
+            accounts_list,
+        );
+
+        // ── Add a Microsoft account (device code, same flow as the dialog) ─
+        let add_ms_body: AnyElement = if self.dialogs.add_account_busy {
+            let code = self
+                .dialogs
+                .add_account_code
+                .clone()
+                .unwrap_or_else(|| "WAIT".into());
+            div()
+                .w_full()
+                .rounded(px(16.0))
+                .bg(hex_rgba(0x5B5FC7, 0.16))
+                .p(rem(12.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    m3_type(div(), TypeRole::BodySmall)
+                        .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                        .child("Open microsoft.com/link and enter this code:"),
+                )
+                .child(
+                    m3_type(div(), TypeRole::HeadlineSmall)
+                        .text_color(color(ColorRole::ON_SURFACE))
+                        .child(code),
+                )
+                .when_some(
+                    self.dialogs.add_account_status.clone(),
+                    |el, status| {
+                        el.child(
+                            m3_type(div(), TypeRole::LabelMedium)
+                                .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                                .child(status),
+                        )
+                    },
+                )
+                .into_any_element()
+        } else {
+            div()
+                .w_full()
+                .child(
+                    material_button("java-set-account-add-ms", ButtonVariant::Outlined)
+                        .icon(button_icon("person_add"))
+                        .child("Add a Microsoft account")
+                        .on_click(cx.listener(|this, _ev, _window, cx| {
+                            this.start_add_account(cx);
+                        })),
+                )
+                .into_any_element()
+        };
+
+        // ── Sign in with Ely.by (username + password + optional OTP) ────────
+        let ely_user = Self::ensure_settings_input(
+            &mut self.settings.ely_user_input,
+            window,
+            cx,
+            "Ely.By username or email",
+            String::new(),
+            |_this, _value, _cx| {},
+        );
+        let ely_pass = Self::ensure_settings_input(
+            &mut self.settings.ely_pass_input,
+            window,
+            cx,
+            "Ely.By password",
+            String::new(),
+            |_this, _value, _cx| {},
+        );
+        let ely_otp = Self::ensure_settings_input(
+            &mut self.settings.ely_otp_input,
+            window,
+            cx,
+            "Two-factor code (optional)",
+            String::new(),
+            |_this, _value, _cx| {},
+        );
+        // Mask the password field.
+        if let Some(input) = self.settings.ely_pass_input.clone() {
+            input.update(cx, |state, cx| state.set_masked(true, window, cx));
+        }
+        let ely_body = div()
+            .flex()
+            .flex_col()
+            .gap(rem(8.0))
+            .child(
+                m3_type(div(), TypeRole::BodySmall)
+                    .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                    .child(
+                        "Ely.By is a free Minecraft account service — sign in with \
+                         your Ely.By username and password (the code flow Microsoft \
+                         uses is not needed).",
+                    ),
+            )
+            .child(
+                TextField::new("java-set-ely-user", &ely_user)
+                    .w_full()
+                    .variant(TextFieldVariant::Outlined),
+            )
+            .child(
+                TextField::new("java-set-ely-pass", &ely_pass)
+                    .w_full()
+                    .variant(TextFieldVariant::Outlined),
+            )
+            .child(
+                TextField::new("java-set-ely-otp", &ely_otp)
+                    .w_full()
+                    .variant(TextFieldVariant::Outlined),
+            )
+            .child(if self.settings.ely_busy {
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(rem(8.0))
+                    .child(role_icon("sync", 16.0, ColorRole::PRIMARY))
+                    .child(
+                        m3_type(div(), TypeRole::LabelLarge)
+                            .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                            .child("Signing in…"),
+                    )
+            } else {
+                div().w_full().child(
+                    material_button("java-set-account-add-ely", ButtonVariant::Filled)
+                        .icon(button_icon("key"))
+                        .child("Sign in with Ely.by")
+                        .on_click(cx.listener(|this, _ev, _window, cx| {
+                            this.submit_elyby_login(cx);
+                        })),
+                )
+            });
+
+        // ── Add an offline profile (unlocked by any premium account) ────────
+        let offline_body: AnyElement = if has_premium {
+            let offline_input = Self::ensure_settings_input(
+                &mut self.settings.offline_name_input,
+                window,
+                cx,
+                "Player",
+                String::new(),
+                |_this, _value, _cx| {},
+            );
+            div()
+                .flex()
+                .flex_col()
+                .gap(rem(8.0))
+                .child(
+                    TextField::new("java-set-offline-name", &offline_input)
+                        .w_full()
+                        .variant(TextFieldVariant::Outlined),
+                )
+                .child(
+                    m3_type(div(), TypeRole::BodySmall)
+                        .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                        .child(
+                            "Play without signing in each time. Multiplayer servers may \
+                             not accept an offline profile.",
+                        ),
+                )
+                .child(
+                    material_button("java-set-account-add-offline", ButtonVariant::Tonal)
+                        .icon(button_icon("cloud_off"))
+                        .child("Add offline profile")
+                        .on_click(cx.listener(|this, _ev, _window, cx| {
+                            this.submit_offline_profile(cx);
+                        })),
+                )
+                .into_any_element()
+        } else {
+            MaterialCard::new("java-set-offline-locked", CardVariant::Filled)
+                .rounded(px(16.0))
+                .w_full()
+                .px(rem(12.0))
+                .py(rem(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(rem(12.0))
+                        .child(role_icon("lock", 20.0, ColorRole::ON_SURFACE_VARIANT))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(rem(2.0))
+                                .child(
+                                    m3_type(div(), TypeRole::LabelLarge)
+                                        .text_color(color(ColorRole::ON_SURFACE))
+                                        .child("Offline profiles are locked"),
+                                )
+                                .child(
+                                    m3_type(div(), TypeRole::BodySmall)
+                                        .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                                        .child(
+                                            "Sign in with a Microsoft or Ely.By account \
+                                             first; offline mode unlocks after that.",
+                                        ),
+                                ),
+                        ),
+                )
+                .into_any_element()
+        };
+
+        // ── Assemble: profile + saved accounts + add flows + actions ────────
+        let add_body = div()
+            .flex()
+            .flex_col()
+            .gap(rem(14.0))
+            .child(add_ms_body)
+            .child(MaterialDivider::new("java-set-add-divider"))
+            .child(ely_body)
+            .child(MaterialDivider::new("java-set-add-divider-2"))
+            .child(offline_body);
+        let add_block = settings_block(
+            "java-set-add-account-block",
+            "person_add",
+            "Add an account",
+            "Microsoft device code, Ely.By password sign-in, or an offline profile.",
+            add_body,
+        );
+
+        let actions_body = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap(rem(8.0))
+            .child(action_button(
+                cx,
+                "java-set-account-refresh",
+                "refresh",
+                "Refresh profile",
+                |this, _ev, _window, cx| {
+                    this.update_profile(cx);
+                },
+            ))
+            .child(action_button(
+                cx,
+                "java-set-account-logout",
+                "logout",
+                "Sign out",
+                |this, _ev, _window, cx| {
+                    this.logout(cx);
+                },
+            ));
+        let actions_block = settings_block(
+            "java-set-account-actions-block",
+            "logout",
+            "Session",
+            "Refresh the Microsoft token, or sign out of the active profile.",
+            actions_body,
+        );
+
+        div()
             .flex()
             .flex_col()
             .gap(rem(12.0))
             .child(profile)
-            .child(
-                m3_type(div(), TypeRole::BodyMedium)
-                    .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                    .child(format!("{} saved account(s)", saved.len())),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .gap(rem(8.0))
-                    .child(action_button(
-                        cx,
-                        "java-set-account-manage",
-                        "manage_accounts",
-                        "Manage accounts",
-                        |this, _ev, _window, cx| {
-                            this.settings.open = false;
-                            this.open_account_dialog(cx);
-                        },
-                    ))
-                    .child(action_button(
-                        cx,
-                        "java-set-account-logout",
-                        "logout",
-                        "Sign out",
-                        |this, _ev, _window, cx| {
-                            this.logout(cx);
-                        },
-                    )),
-            );
-
-        settings_block(
-            "java-set-account-block",
-            "account_circle",
-            "Account",
-            "The active profile, saved accounts and the sign-in flows.",
-            body,
-        )
+            .child(saved_block)
+            .child(add_block)
+            .child(actions_block)
+            .into_any_element()
     }
 
     // ── Section: Appearance (live Material theme) ───────────────────────────

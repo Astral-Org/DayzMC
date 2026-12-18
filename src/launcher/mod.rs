@@ -7,5 +7,6 @@ pub mod config;
 pub mod data;
 pub mod deps;
 pub mod downloads;
+pub mod elyby;
 pub mod java;
 pub mod versions;

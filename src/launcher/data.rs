@@ -276,11 +276,24 @@ pub fn active_username() -> Option<String> {
 }
 
 /// True when `Users/login_session.json` contains at least one Microsoft
-/// account — the gate for showing offline mode in the launcher UI.
+/// account.
 pub fn has_microsoft_account() -> bool {
     LoginSessionFile::load_or_init()
         .map(|f| !f.login_session.user_microsoft.is_empty())
         .unwrap_or(false)
+}
+
+/// True when at least one Ely.By account is saved.
+pub fn has_elyby_account() -> bool {
+    LoginSessionFile::load_or_init()
+        .map(|f| !f.login_session.user_elyby.is_empty())
+        .unwrap_or(false)
+}
+
+/// True when any premium account (Microsoft or Ely.By) exists — the gate
+/// that unlocks the offline-profile flow.
+pub fn has_premium_account() -> bool {
+    has_microsoft_account() || has_elyby_account()
 }
 
 // ─── Account status (top-bar Account chip) ─────────────────────────────────
@@ -292,7 +305,10 @@ pub enum AccountStatus {
     Ready,
     /// Microsoft token expired or expiring soon — refresh it.
     NeedRefresh,
-    /// Using an offline profile while a Microsoft account exists.
+    /// Signed in with Ely.By (Yggdrasil tokens carry no client-visible
+    /// expiry; they are refreshed before play).
+    ElyBy,
+    /// Using an offline profile while a premium account exists.
     Offline,
     /// No session at all.
     NotSignedIn,
@@ -303,6 +319,7 @@ impl AccountStatus {
         match self {
             Self::Ready => "Ready",
             Self::NeedRefresh => "Need refresh",
+            Self::ElyBy => "Ely.By",
             Self::Offline => "Offline",
             Self::NotSignedIn => "Not signed in",
         }
@@ -313,6 +330,7 @@ impl AccountStatus {
         match self {
             Self::Ready => 0x4ADE80,
             Self::NeedRefresh => 0xF5C542,
+            Self::ElyBy => 0x4ADE80,
             Self::Offline => 0x9CA3AF,
             Self::NotSignedIn => 0x9CA3AF,
         }
@@ -335,8 +353,9 @@ pub fn account_status() -> AccountStatus {
                 _ => AccountStatus::Ready,
             }
         }
+        Some("elyby") => AccountStatus::ElyBy,
         Some("offline") => {
-            if has_microsoft_account() {
+            if has_premium_account() {
                 AccountStatus::Offline
             } else {
                 AccountStatus::NotSignedIn
@@ -347,12 +366,15 @@ pub fn account_status() -> AccountStatus {
 }
 
 /// List every saved account: `(username, kind)` with kind `"microsoft"` /
-/// `"offline"`. Microsoft accounts first.
+/// `"elyby"` / `"offline"`. Microsoft first, then Ely.By, then offline.
 pub fn saved_accounts() -> Vec<(String, &'static str)> {
     let file = LoginSessionFile::load_or_init().unwrap_or_default();
     let mut out = Vec::new();
     for name in file.login_session.user_microsoft.keys() {
         out.push((name.clone(), "microsoft"));
+    }
+    for name in file.login_session.user_elyby.keys() {
+        out.push((name.clone(), "elyby"));
     }
     for name in file.login_session.user_offline.keys() {
         out.push((name.clone(), "offline"));
@@ -365,6 +387,26 @@ pub fn saved_accounts() -> Vec<(String, &'static str)> {
 pub fn switch_active_account(name: &str) -> Result<()> {
     let file = LoginSessionFile::load_or_init()?;
     if let Some(entry) = file.login_session.user_microsoft.get(name) {
+        let _ = crate::launcher::auth::save_session(&crate::launcher::auth::AuthSession {
+            mc_access_token: entry.token.clone(),
+            ms_refresh_token: entry.session.clone(),
+            username: name.to_string(),
+            uuid: entry.uuid.clone(),
+            expires_at: 0,
+        });
+        StoredSessionFile {
+            sessionid: SessionIdData {
+                loggedin: StoredLogin {
+                    username: name.to_string(),
+                    session: entry.token.clone(),
+                    uuid: entry.uuid.clone(),
+                    cookie: entry.session.clone(),
+                },
+            },
+        }
+        .save()?;
+        Ok(())
+    } else if let Some(entry) = file.login_session.user_elyby.get(name) {
         let _ = crate::launcher::auth::save_session(&crate::launcher::auth::AuthSession {
             mc_access_token: entry.token.clone(),
             ms_refresh_token: entry.session.clone(),
@@ -416,13 +458,15 @@ pub fn clear_active_session() -> Result<()> {
     Ok(())
 }
 
-/// What kind of account the active session is: `"microsoft"`, `"offline"`,
-/// or `None` when nobody (or an unknown profile) is signed in.
+/// What kind of account the active session is: `"microsoft"`, `"elyby"`,
+/// `"offline"`, or `None` when nobody (or an unknown profile) is signed in.
 pub fn active_account_kind() -> Option<&'static str> {
     let name = active_username()?;
     let login = LoginSessionFile::load_or_init().ok()?;
     if login.login_session.user_microsoft.contains_key(&name) {
         Some("microsoft")
+    } else if login.login_session.user_elyby.contains_key(&name) {
+        Some("elyby")
     } else if login.login_session.user_offline.contains_key(&name) {
         Some("offline")
     } else {
@@ -455,6 +499,38 @@ pub fn save_microsoft_session(
                 session: mc_access_token.to_string(),
                 uuid: uuid.to_string(),
                 cookie: ms_refresh_token.to_string(),
+            },
+        },
+    };
+    stored.save()?;
+    Ok(())
+}
+
+/// Save an Ely.By-authenticated session into both JSON files.
+pub fn save_elyby_session(
+    username: &str,
+    access_token: &str,
+    client_token: &str,
+    uuid: &str,
+) -> Result<()> {
+    let mut login_file = LoginSessionFile::load_or_init()?;
+    login_file.login_session.user_elyby.insert(
+        username.to_string(),
+        AccountEntry {
+            token: access_token.to_string(),
+            session: client_token.to_string(),
+            uuid: uuid.to_string(),
+        },
+    );
+    login_file.save()?;
+
+    let stored = StoredSessionFile {
+        sessionid: SessionIdData {
+            loggedin: StoredLogin {
+                username: username.to_string(),
+                session: access_token.to_string(),
+                uuid: uuid.to_string(),
+                cookie: client_token.to_string(),
             },
         },
     };
