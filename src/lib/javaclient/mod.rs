@@ -1256,20 +1256,47 @@ impl JavaClientView {
                     .items_center()
                     .gap(rem(4.0))
                     .child({
-                        // Account entry (primary): username + status chip, and
-                        // a dropdown with Add new account / Update profile /
-                        // Logout. Add new account opens the account manager.
+                        // Account entry (primary): username + status chip.
+                        // The dropdown's FIRST item is the account name —
+                        // it deep-links to Settings ▸ Account (the full
+                        // account manager); then the sections below:
+                        // account management and logout.
                         let username = crate::launcher::data::active_username()
                             .unwrap_or_else(|| "Not signed in".into());
+                        let kind_label = match crate::launcher::data::active_account_kind()
+                        {
+                            Some("microsoft") => "Microsoft account",
+                            Some("elyby") => "Ely.By account",
+                            Some("offline") => "Offline profile",
+                            _ => "No active session",
+                        };
                         let status = crate::launcher::data::account_status();
                         let account_menu = MaterialMenu::new("java-account-menu")
+                            .item({
+                                let view_item = cx.entity().downgrade();
+                                MaterialMenuItem::new(username.clone())
+                                    .leading(button_icon("account_circle"))
+                                    .supporting_text(kind_label)
+                                    .divider(true)
+                                    .on_click(move |_, _, cx| {
+                                        let _ = view_item.update(cx, |this, cx| {
+                                            this.open_settings(
+                                                settings::SECTION_ACCOUNT,
+                                                cx,
+                                            );
+                                        });
+                                    })
+                            })
                             .item({
                                 let view_item = cx.entity().downgrade();
                                 MaterialMenuItem::new("Add new account")
                                     .leading(button_icon("person_add"))
                                     .on_click(move |_, _, cx| {
                                         let _ = view_item.update(cx, |this, cx| {
-                                            this.open_account_dialog(cx);
+                                            this.open_settings(
+                                                settings::SECTION_ACCOUNT,
+                                                cx,
+                                            );
                                         });
                                     })
                             })
@@ -1280,6 +1307,7 @@ impl JavaClientView {
                                     .supporting_text(
                                         "Refreshes your Microsoft token",
                                     )
+                                    .divider(true)
                                     .on_click(move |_, _, cx| {
                                         let _ = view_item.update(cx, |this, cx| {
                                             this.update_profile(cx);
@@ -2626,11 +2654,6 @@ impl Render for JavaClientView {
         } else {
             div().into_any_element()
         };
-        let account_dialog = if self.dialogs.account_open {
-            self.render_account_dialog(window, cx).into_any_element()
-        } else {
-            div().into_any_element()
-        };
         // Fullscreen version picker: covers every other layer while open.
         let version_picker = if self.dialogs.version_picker_open {
             self.render_version_picker(window, cx).into_any_element()
@@ -2659,7 +2682,6 @@ impl Render for JavaClientView {
                 // Quick-create only when no other dialog is open.
                 if !this.dialogs.create_open
                     && !this.dialogs.import_open
-                    && !this.dialogs.account_open
                     && !this.dialogs.icon_editor_open
                     && !this.settings.open
                 {
@@ -2686,7 +2708,6 @@ impl Render for JavaClientView {
             .child(create_dialog)
             .child(import_dialog)
             .child(icon_editor_dialog)
-            .child(account_dialog)
             .child(version_picker)
     }
 }
