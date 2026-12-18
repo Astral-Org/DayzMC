@@ -71,24 +71,23 @@ sub-commits **27-1 … 27-6**. Baseline before this session: `18.12.26/26-8`,
 
 - **27-1** `gui` lib module: `tokens.rs` + `widgets.rs`, wired into
   `src/lib/mod.rs`; nothing else moved yet.
-- **27-2** Add-account dialog: `AddAccountMethod { Microsoft, ElyBy,
-  Offline }` in `JavaDialogs` (+ `add_account_open`); the Ely.By and
-  offline inputs move from `SettingsState` to `JavaDialogs`;
-  `render_add_account_dialog` hosts the device-code flow, the Ely.By form
-  and the offline form; settings `submit_elyby_login` /
-  `submit_offline_profile` read their inputs from the dialog state.
-- **27-3** Settings ▸ Account rebuilt on the lib: profile card (avatar,
-  kind, status chip), saved accounts (click to switch, check on active),
-  session actions, and the "Add account" **menu** → opens the dialog. The
-  three in-page method blocks are deleted.
-- **27-4** Topbar account dropdown + Discover Sort by / View menus rebuilt
-  with the lib's `status_chip` / `menu_button` helpers.
-- **27-5** The shared settings helpers (`settings_block`, `section_header`,
+- **27-2** (merged dialog + account restructure so every commit compiles)
+  Add-account dialog: `AddAccountMethod { Microsoft, ElyBy, Offline }` in
+  `JavaDialogs` (+ `add_account_open`); the Ely.By and offline inputs move
+  from `SettingsState` to `JavaDialogs`; `render_add_account_dialog` hosts
+  the device-code flow, the Ely.By form and the offline form; and Settings
+  ▸ Account is rebuilt accounts-only: profile card (avatar, kind, status
+  chip), saved accounts (click to switch, check on active), session
+  actions, and the "Add account" **menu** → opens the dialog. The three
+  in-page method blocks are deleted.
+- **27-3** Topbar account dropdown + Discover Sort by / View menus rebuilt
+  with the lib's `status_chip` / `menu_trigger` / `menu_select` helpers.
+- **27-4** The shared settings helpers (`settings_block`, `section_header`,
   `info_row`, placeholder pages) re-pointed at `src/lib/gui` — every
   remaining section (Appearance, Launch, Advanced, Resources,
   Troubleshooting, Java×3, Rust×2) inherits the same look; duplicated
   inline patterns across settings pages are replaced with lib calls.
-- **27-6** Sweep: `cargo check` + `cargo clippy` (must not exceed the
+- **27-5** Sweep: `cargo check` + `cargo clippy` (must not exceed the
   pre-existing warning count), README updated where it describes the
   Account page.
 

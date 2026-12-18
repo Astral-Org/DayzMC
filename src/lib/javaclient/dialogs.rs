@@ -87,11 +87,52 @@ impl LoaderKind {
     }
 }
 
+/// The sign-in method the Add-account dialog hosts. The Settings ▸ Account
+/// section lists accounts only; every sign-in flow lives in this dialog,
+/// entered from the "Add account" menu.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum AddAccountMethod {
+    Microsoft,
+    ElyBy,
+    Offline,
+}
+
+impl AddAccountMethod {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Microsoft => "Microsoft account",
+            Self::ElyBy => "Ely.By account",
+            Self::Offline => "Offline profile",
+        }
+    }
+
+    /// The menu glyph for the method.
+    pub(super) fn icon(self) -> &'static str {
+        match self {
+            Self::Microsoft => "login",
+            Self::ElyBy => "key",
+            Self::Offline => "cloud_off",
+        }
+    }
+}
+
 pub(super) struct JavaDialogs {
     pub create_open: bool,
     pub page: CreatePage,
     pub page_t: M3Motion,
     pub import_open: bool,
+
+    /// The Add-account dialog: one menu entry per login method; the chosen
+    /// method's form is hosted inside the dialog.
+    pub add_account_open: bool,
+    pub add_account_method: AddAccountMethod,
+
+    /// Ely.By sign-in form + offline profile name (dialog-owned inputs).
+    pub ely_user_input: Option<Entity<InputState>>,
+    pub ely_pass_input: Option<Entity<InputState>>,
+    pub ely_otp_input: Option<Entity<InputState>>,
+    pub ely_busy: bool,
+    pub offline_name_input: Option<Entity<InputState>>,
 
     /// In-flight add-account device flow (shared with the login screen's
     /// `auth::spawn_device_flow` protocol). Settings ▸ Account renders the
@@ -157,6 +198,13 @@ impl JavaDialogs {
             page: CreatePage::Choose,
             page_t: M3Motion::spatial(1.0, now_ms),
             import_open: false,
+            add_account_open: false,
+            add_account_method: AddAccountMethod::Microsoft,
+            ely_user_input: None,
+            ely_pass_input: None,
+            ely_otp_input: None,
+            ely_busy: false,
+            offline_name_input: None,
             add_account_gen: 0,
             add_account_code: None,
             add_account_status: None,
@@ -459,6 +507,15 @@ impl JavaClientView {
                                         false,
                                         cx,
                                     );
+                                    // The flow only runs from the Add-account
+                                    // dialog — close it so the user lands
+                                    // back on Settings ▸ Account with the
+                                    // result on its status line.
+                                    if this.dialogs.add_account_open {
+                                        this.dialogs.add_account_open = false;
+                                        this.settings.status =
+                                            Some((format!("Signed in as {name}."), false));
+                                    }
                                 }
                                 cx.notify();
                             });
@@ -484,6 +541,461 @@ impl JavaClientView {
         })
         .detach();
         cx.notify();
+    }
+
+    // ── Add-account dialog — one entry per login method ─────────────────────
+    //
+    // The Settings ▸ Account section lists accounts only; Microsoft, Ely.By
+    // and offline sign-in are entries of the "Add account" menu and their
+    // forms live in this dialog.
+
+    /// Open the Add-account dialog on one of the login methods.
+    pub(super) fn open_add_account_dialog(
+        &mut self,
+        method: AddAccountMethod,
+        cx: &mut Context<Self>,
+    ) {
+        self.dialogs.add_account_open = true;
+        self.dialogs.add_account_method = method;
+        self.dialogs.status = None;
+        self.dialogs.status_error = false;
+        cx.notify();
+    }
+
+    pub(super) fn close_add_account_dialog(&mut self, cx: &mut Context<Self>) {
+        self.dialogs.add_account_open = false;
+        cx.notify();
+    }
+
+    fn ensure_ely_user_input(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        if self.dialogs.ely_user_input.is_none() {
+            let input =
+                cx.new(|cx| InputState::new(window, cx).placeholder("Ely.By username or email"));
+            self.dialogs.ely_user_input = Some(input);
+        }
+        self.dialogs.ely_user_input.clone().unwrap()
+    }
+
+    fn ensure_ely_pass_input(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        if self.dialogs.ely_pass_input.is_none() {
+            let input =
+                cx.new(|cx| InputState::new(window, cx).placeholder("Ely.By password"));
+            self.dialogs.ely_pass_input = Some(input);
+        }
+        self.dialogs.ely_pass_input.clone().unwrap()
+    }
+
+    fn ensure_ely_otp_input(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        if self.dialogs.ely_otp_input.is_none() {
+            let input = cx.new(|cx| {
+                InputState::new(window, cx).placeholder("Two-factor code (optional)")
+            });
+            self.dialogs.ely_otp_input = Some(input);
+        }
+        self.dialogs.ely_otp_input.clone().unwrap()
+    }
+
+    fn ensure_offline_name_input(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        if self.dialogs.offline_name_input.is_none() {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Player"));
+            self.dialogs.offline_name_input = Some(input);
+        }
+        self.dialogs.offline_name_input.clone().unwrap()
+    }
+
+    /// Sign in with Ely.By on the background executor (Yggdrasil
+    /// username+password, optional OTP). On success the account is saved
+    /// into the Users store, becomes the active profile and the dialog
+    /// closes; errors land on the dialog's status line.
+    pub(super) fn submit_elyby_login(&mut self, cx: &mut Context<Self>) {
+        if self.dialogs.ely_busy {
+            return;
+        }
+        let username = self
+            .dialogs
+            .ely_user_input
+            .as_ref()
+            .map(|i| i.read(cx).value().trim().to_string())
+            .unwrap_or_default();
+        let password = self
+            .dialogs
+            .ely_pass_input
+            .as_ref()
+            .map(|i| i.read(cx).value().to_string())
+            .unwrap_or_default();
+        let otp = self
+            .dialogs
+            .ely_otp_input
+            .as_ref()
+            .map(|i| i.read(cx).value().trim().to_string())
+            .unwrap_or_default();
+        if username.is_empty() || password.is_empty() {
+            self.dialogs.status =
+                Some("Enter your Ely.By username and password first.".to_string());
+            self.dialogs.status_error = true;
+            cx.notify();
+            return;
+        }
+        self.dialogs.ely_busy = true;
+        self.dialogs.status = Some("Signing in to Ely.by…".to_string());
+        self.dialogs.status_error = false;
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::launcher::elyby::authenticate_blocking(&username, &password, &otp)
+                        .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.dialogs.ely_busy = false;
+                match result {
+                    Ok(session) => {
+                        let name = session.name.clone();
+                        if let Err(e) = crate::launcher::data::save_elyby_session(
+                            &session.name,
+                            &session.access_token,
+                            &session.client_token,
+                            &session.uuid,
+                        ) {
+                            tracing::error!("Could not save the Ely.By session: {e}");
+                            this.dialogs.status =
+                                Some(format!("Could not save the session: {e}"));
+                            this.dialogs.status_error = true;
+                        } else {
+                            let _ = crate::launcher::data::switch_active_account(&name);
+                            tracing::info!("Signed in to Ely.by as {name}");
+                            this.dialogs.add_account_open = false;
+                            this.settings.status =
+                                Some((format!("Signed in to Ely.by as {name}."), false));
+                            // Clear the form (passwords never persist).
+                            this.dialogs.ely_user_input = None;
+                            this.dialogs.ely_pass_input = None;
+                            this.dialogs.ely_otp_input = None;
+                        }
+                    }
+                    Err(e) => {
+                        tracing::error!("Ely.By sign-in failed: {e}");
+                        this.dialogs.status =
+                            Some(format!("Ely.By sign-in failed: {e}"));
+                        this.dialogs.status_error = true;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Add an offline profile from the dialog (unlocked by any premium
+    /// account, enforced by the offline body it is entered from).
+    pub(super) fn submit_offline_profile(&mut self, cx: &mut Context<Self>) {
+        let name = self
+            .dialogs
+            .offline_name_input
+            .as_ref()
+            .map(|i| i.read(cx).value().trim().to_string())
+            .unwrap_or_default();
+        if name.is_empty() {
+            self.dialogs.status =
+                Some("Enter a username for the offline profile.".to_string());
+            self.dialogs.status_error = true;
+            cx.notify();
+            return;
+        }
+        let session = crate::launcher::auth::AuthSession {
+            mc_access_token: String::new(),
+            ms_refresh_token: String::new(),
+            username: name.clone(),
+            uuid: uuid::Uuid::new_v4().to_string(),
+            expires_at: 0,
+        };
+        if let Err(e) = crate::launcher::auth::save_session(&session) {
+            self.dialogs.status = Some(format!("Could not save the session: {e}"));
+            self.dialogs.status_error = true;
+            cx.notify();
+            return;
+        }
+        if let Err(e) = crate::launcher::data::save_offline_session(&name, &session.uuid) {
+            self.dialogs.status = Some(format!("Could not save the offline account: {e}"));
+            self.dialogs.status_error = true;
+            cx.notify();
+            return;
+        }
+        tracing::info!("Switched to offline session for {name}");
+        self.dialogs.add_account_open = false;
+        self.dialogs.offline_name_input = None;
+        self.settings.status = Some((format!("Playing offline as {name}."), false));
+        cx.notify();
+    }
+
+    pub(super) fn render_add_account_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let view = cx.entity().downgrade();
+        let method = self.dialogs.add_account_method;
+        let body = match method {
+            AddAccountMethod::Microsoft => self.render_add_account_microsoft(cx),
+            AddAccountMethod::ElyBy => self.render_add_account_elyby(window, cx),
+            AddAccountMethod::Offline => self.render_add_account_offline(window, cx),
+        };
+        // Method identity line — the chosen entry, always visible above
+        // the form so the user knows which menu item they picked.
+        let method_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(rem(8.0))
+            .child(role_icon(method.icon(), 18.0, ColorRole::PRIMARY))
+            .child(
+                m3_type(div(), TypeRole::LabelLarge)
+                    .text_color(color(ColorRole::ON_SURFACE))
+                    .child(method.label().to_string()),
+            );
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(rem(10.0))
+            .child(method_row)
+            .child(body);
+
+        MaterialDialog::new("java-add-account-dialog")
+            .size(DialogSize::Medium)
+            .width(480.0)
+            .headline("Add an account")
+            .close_button("Close")
+            .animation(DialogAnimation::SlideUp)
+            .modal(self.dialogs.add_account_open)
+            .content(body)
+            .on_dismiss(move |_window, cx| {
+                let _ = view.update(cx, |this, cx| this.close_add_account_dialog(cx));
+            })
+    }
+
+    fn render_add_account_microsoft(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let busy = self.dialogs.add_account_busy;
+        let code = self.dialogs.add_account_code.clone();
+        let status = self.dialogs.add_account_status.clone();
+
+        let mut body = div().flex().flex_col().gap(rem(10.0)).child(
+            m3_type(div(), TypeRole::BodyMedium)
+                .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                .child(
+                    "Sign in with a device code: FolaMC shows a code, you open                      microsoft.com/link on any device and enter it — the account                      is added here.",
+                ),
+        );
+        if busy {
+            if let Some(code) = code {
+                body = body.child(
+                    div()
+                        .w_full()
+                        .rounded(px(16.0))
+                        .bg(color(ColorRole::SECONDARY_CONTAINER))
+                        .p(rem(12.0))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            m3_type(div(), TypeRole::BodySmall)
+                                .text_color(color(ColorRole::ON_SECONDARY_CONTAINER))
+                                .child("Open microsoft.com/link and enter this code:"),
+                        )
+                        .child(
+                            m3_type(div(), TypeRole::HeadlineSmall)
+                                .text_color(color(ColorRole::ON_SECONDARY_CONTAINER))
+                                .child(code),
+                        ),
+                );
+            }
+            if let Some(status) = status {
+                body = body.child(
+                    m3_type(div(), TypeRole::LabelMedium)
+                        .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                        .child(status),
+                );
+            }
+        } else {
+            body = body.child(
+                material_button("java-add-account-ms-start", ButtonVariant::Filled)
+                    .icon(button_icon("login"))
+                    .child("Start device sign-in")
+                    .on_click(cx.listener(|this, _ev, _window, cx| {
+                        this.start_add_account(cx);
+                    })),
+            );
+        }
+        body.into_any_element()
+    }
+
+    fn render_add_account_elyby(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let user = Self::ensure_ely_user_input(self, window, cx);
+        let pass = Self::ensure_ely_pass_input(self, window, cx);
+        let otp = Self::ensure_ely_otp_input(self, window, cx);
+        // Mask the password field (idempotent, same call every render).
+        if let Some(input) = self.dialogs.ely_pass_input.clone() {
+            input.update(cx, |state, cx| state.set_masked(true, window, cx));
+        }
+        let busy = self.dialogs.ely_busy;
+        let status = status_line(
+            self.dialogs.status.clone(),
+            self.dialogs.status_error,
+        );
+
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(rem(10.0))
+            .child(
+                m3_type(div(), TypeRole::BodyMedium)
+                    .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                    .child(
+                        "Ely.By is a free Minecraft account service — sign in with                          your Ely.By username and password.",
+                    ),
+            )
+            .child(
+                TextField::new("java-add-ely-user", &user)
+                    .w_full()
+                    .variant(TextFieldVariant::Outlined),
+            )
+            .child(
+                TextField::new("java-add-ely-pass", &pass)
+                    .w_full()
+                    .variant(TextFieldVariant::Outlined),
+            )
+            .child(
+                TextField::new("java-add-ely-otp", &otp)
+                    .w_full()
+                    .variant(TextFieldVariant::Outlined),
+            )
+            .when_some(status, |el, s| el.child(s));
+        if busy {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(rem(8.0))
+                    .child(role_icon("sync", 16.0, ColorRole::PRIMARY))
+                    .child(
+                        m3_type(div(), TypeRole::LabelLarge)
+                            .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                            .child("Signing in…"),
+                    ),
+            );
+        } else {
+            body = body.child(
+                material_button("java-add-ely-submit", ButtonVariant::Filled)
+                    .icon(button_icon("key"))
+                    .child("Sign in with Ely.by")
+                    .on_click(cx.listener(|this, _ev, _window, cx| {
+                        this.submit_elyby_login(cx);
+                    })),
+            );
+        }
+        body.into_any_element()
+    }
+
+    fn render_add_account_offline(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let has_premium = crate::launcher::data::has_premium_account();
+        let status = status_line(
+            self.dialogs.status.clone(),
+            self.dialogs.status_error,
+        );
+
+        if !has_premium {
+            // Locked notice (premium unlock, same rule as before).
+            return div()
+                .flex()
+                .flex_col()
+                .gap(rem(10.0))
+                .child(
+                    div()
+                        .w_full()
+                        .rounded(px(16.0))
+                        .bg(color(ColorRole::SURFACE_CONTAINER_HIGHEST))
+                        .p(rem(12.0))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(rem(12.0))
+                        .child(role_icon("lock", 20.0, ColorRole::ON_SURFACE_VARIANT))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(rem(2.0))
+                                .child(
+                                    m3_type(div(), TypeRole::LabelLarge)
+                                        .text_color(color(ColorRole::ON_SURFACE))
+                                        .child("Offline profiles are locked"),
+                                )
+                                .child(
+                                    m3_type(div(), TypeRole::BodySmall)
+                                        .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                                        .child(
+                                            "Sign in with a Microsoft or Ely.By account                                              first; offline mode unlocks after that.",
+                                        ),
+                                ),
+                        ),
+                )
+                .into_any_element();
+        }
+
+        let name = Self::ensure_offline_name_input(self, window, cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap(rem(10.0))
+            .child(
+                m3_type(div(), TypeRole::BodyMedium)
+                    .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                    .child(
+                        "Play without signing in each time. Multiplayer servers may                          not accept an offline profile.",
+                    ),
+            )
+            .child(
+                TextField::new("java-add-offline-name", &name)
+                    .w_full()
+                    .variant(TextFieldVariant::Outlined),
+            )
+            .when_some(status, |el, s| el.child(s))
+            .child(
+                material_button("java-add-offline-submit", ButtonVariant::Filled)
+                    .icon(button_icon("cloud_off"))
+                    .child("Create offline profile")
+                    .on_click(cx.listener(|this, _ev, _window, cx| {
+                        this.submit_offline_profile(cx);
+                    })),
+            )
+            .into_any_element()
     }
 
     /// Make a saved account the active profile.

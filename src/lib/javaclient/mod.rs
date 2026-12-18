@@ -31,7 +31,7 @@ mod home_bg;
 pub(crate) mod settings;
 mod skin3d;
 mod skins;
-use dialogs::JavaDialogs;
+use dialogs::{AddAccountMethod, JavaDialogs};
 use settings::SettingsState;
 use skin3d::SkinTexture;
 use skins::SkinState;
@@ -58,10 +58,14 @@ enum JavaRuntimeState {
 
 // ─── Material helpers ───────────────────────────────────────────────────────
 
-// The icon/symbol/color helpers moved into the canonical GUI library
-// (`src/lib/gui`) — re-exported here so every `use super::*` consumer
+// The icon/symbol/color helpers + the canonical widget set live in the GUI
+// library (`src/lib/gui`) — re-exported here so every `use super::*` consumer
 // (settings, dialogs, skins…) keeps working unchanged.
 pub(super) use crate::lib::gui::{button_icon, hex_rgba, role_icon, symbol};
+pub(super) use crate::lib::gui::tokens::{radius, sp, R_CARD, R_ROW, SP_2, SP_3, SP_5};
+pub(super) use crate::lib::gui::widgets::{
+    avatar_initial, block_card, menu_item, menu_trigger, status_chip,
+};
 
 pub(super) use crate::lib::gui::widgets::m3_type;
 
@@ -2637,6 +2641,13 @@ impl Render for JavaClientView {
         } else {
             div().into_any_element()
         };
+        // The Add-account dialog (Settings ▸ Account ▸ "Add account" menu):
+        // hosts the Microsoft / Ely.By / offline sign-in forms.
+        let add_account_dialog = if self.dialogs.add_account_open {
+            self.render_add_account_dialog(window, cx).into_any_element()
+        } else {
+            div().into_any_element()
+        };
 
         div()
             .size_full()
@@ -2652,6 +2663,7 @@ impl Render for JavaClientView {
                 if !this.dialogs.create_open
                     && !this.dialogs.import_open
                     && !this.dialogs.icon_editor_open
+                    && !this.dialogs.add_account_open
                     && !this.settings.open
                 {
                     this.open_create_dialog(cx);
@@ -2674,6 +2686,7 @@ impl Render for JavaClientView {
                     ),
             )
             .child(settings_page)
+            .child(add_account_dialog)
             .child(create_dialog)
             .child(import_dialog)
             .child(icon_editor_dialog)
