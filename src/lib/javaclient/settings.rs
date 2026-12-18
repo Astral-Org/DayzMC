@@ -33,8 +33,10 @@ pub(super) const SECTION_TROUBLESHOOT: usize = 5;
 pub(super) const SECTION_JAVA_INSTALL: usize = 6;
 pub(super) const SECTION_MINECRAFT: usize = 7;
 pub(super) const SECTION_JAVA_OPTIONS: usize = 8;
+pub(super) const SECTION_MOBILE: usize = 9;
+pub(super) const SECTION_GRAPHIC_ENGINE: usize = 10;
 /// The highest section id currently shipped (used to clamp deep links).
-pub(super) const SECTION_MAX: usize = SECTION_JAVA_OPTIONS;
+pub(super) const SECTION_MAX: usize = SECTION_GRAPHIC_ENGINE;
 
 /// One nav entry: (section id, label, material symbol name).
 pub(super) type SettingsNavItem = (usize, &'static str, &'static str);
@@ -61,7 +63,13 @@ pub(super) const SETTINGS_NAV_GROUPS: [(&str, &[SettingsNavItem]); 3] = [
             (SECTION_JAVA_OPTIONS, "Java options", "memory"),
         ],
     ),
-    ("Rust settings", &[]),
+    (
+        "Rust settings",
+        &[
+            (SECTION_MOBILE, "Mobile options", "smartphone"),
+            (SECTION_GRAPHIC_ENGINE, "Graphic engine", "auto_awesome"),
+        ],
+    ),
 ];
 
 // ─── Theme parsing (shared with the startup path in `app.rs`) ───────────────
@@ -259,6 +267,14 @@ pub(super) struct SettingsState {
     pub jars_scanning: bool,
     /// Version whose client jar is downloading right now.
     pub jar_download: Option<String>,
+
+    // ── Rust settings group ─────────────────────────────────────────────
+    /// Rust engine JVM args + renderer env inputs.
+    pub rust_args_input: Option<Entity<InputState>>,
+    pub rust_env_input: Option<Entity<InputState>>,
+    /// Engine memory + resolution-scale sliders.
+    pub rust_mem_slider: Option<Entity<SliderState>>,
+    pub res_scale_slider: Option<Entity<SliderState>>,
 }
 
 impl SettingsState {
@@ -285,6 +301,10 @@ impl SettingsState {
             jars: Vec::new(),
             jars_scanning: false,
             jar_download: None,
+            rust_args_input: None,
+            rust_env_input: None,
+            rust_mem_slider: None,
+            res_scale_slider: None,
         }
     }
 
@@ -304,6 +324,10 @@ impl SettingsState {
         self.jars = Vec::new();
         self.jars_scanning = false;
         self.jar_download = None;
+        self.rust_args_input = None;
+        self.rust_env_input = None;
+        self.rust_mem_slider = None;
+        self.res_scale_slider = None;
     }
 }
 
@@ -809,27 +833,31 @@ impl JavaClientView {
         slot.clone().unwrap()
     }
 
-    /// Create-or-return a memory slider (256 MB steps, 256 MB..16 GB) that
-    /// persists on release.
-    fn ensure_memory_slider(
+    /// Create-or-return a stepped slider that persists on release. Values
+    /// travel as u32 (MB or percent, per the caller's unit).
+    fn ensure_stepped_slider(
         slot: &mut Option<Entity<SliderState>>,
         cx: &mut Context<Self>,
         value: f32,
+        min: f32,
+        max: f32,
+        step: f32,
         on_release: impl Fn(&mut JavaClientView, u32, &mut Context<Self>) + 'static,
     ) -> Entity<SliderState> {
         if slot.is_none() {
             let entity = cx.new(|_| {
                 SliderState::new()
-                    .min(256.)
-                    .max(16384.)
-                    .step(256.)
-                    .default_value(value)
+                    .min(min)
+                    .max(max)
+                    .step(step)
+                    .default_value(value.clamp(min, max))
             });
             cx.subscribe(&entity, move |this, _state, event: &SliderEvent, cx| {
                 if let SliderEvent::Release(v) = event {
+                    let raw = v.end().round();
                     on_release(
                         this,
-                        (v.end().round() as u32).clamp(256, 16384),
+                        (raw as u32).clamp(min as u32, max as u32),
                         cx,
                     );
                 }
@@ -983,6 +1011,10 @@ impl JavaClientView {
             SECTION_JAVA_INSTALL => self.render_settings_java_install(window, cx),
             SECTION_MINECRAFT => self.render_settings_minecraft_install(cx),
             SECTION_JAVA_OPTIONS => self.render_settings_java_options(window, cx),
+            SECTION_MOBILE => self.render_settings_mobile_options(window, cx),
+            SECTION_GRAPHIC_ENGINE => {
+                self.render_settings_graphic_engine(window, cx)
+            }
             _ => self.render_settings_troubleshoot(cx),
         };
 
@@ -1839,10 +1871,13 @@ impl JavaClientView {
         let memory_auto = self.settings.data.java.memory_auto;
 
         // Memory sliders (min heap / max heap).
-        let min_mem = Self::ensure_memory_slider(
+        let min_mem = Self::ensure_stepped_slider(
             &mut self.settings.min_mem_slider,
             cx,
             self.settings.data.java.min_memory_mb as f32,
+            256.,
+            16384.,
+            256.,
             |this, mb, cx| {
                 this.settings.data.java.min_memory_mb = mb.min(
                     this.settings.data.java.max_memory_mb,
@@ -1850,10 +1885,13 @@ impl JavaClientView {
                 this.save_settings_now(cx);
             },
         );
-        let max_mem = Self::ensure_memory_slider(
+        let max_mem = Self::ensure_stepped_slider(
             &mut self.settings.max_mem_slider,
             cx,
             self.settings.data.java.max_memory_mb as f32,
+            256.,
+            16384.,
+            256.,
             |this, mb, cx| {
                 this.settings.data.java.max_memory_mb = mb.max(
                     this.settings.data.java.min_memory_mb,
@@ -2171,6 +2209,316 @@ impl JavaClientView {
             .child(perm_block)
             .child(window_block)
             .child(launch_block)
+            .into_any_element()
+    }
+
+    // ── Section: Mobile options (shown for the mobile engine only) ─────────
+
+    fn render_settings_mobile_options(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        // The mobile-only badge: the desktop build shows these knobs for
+        // reference; the controls are live only on Android/iOS builds
+        // (gpui_kit::is_mobile() — a compile-time platform check).
+        let on_mobile = gpui_kit::is_mobile();
+
+        let res_scale = Self::ensure_stepped_slider(
+            &mut self.settings.res_scale_slider,
+            cx,
+            self.settings.data.rust_engine.resolution_scale as f32,
+            50.,
+            200.,
+            10.,
+            |this, percent, cx| {
+                this.settings.data.rust_engine.resolution_scale = percent;
+                this.save_settings_now(cx);
+            },
+        );
+
+        let seed_env = self.settings.data.rust_engine.renderer_env.clone();
+        let env_input = Self::ensure_settings_input(
+            &mut self.settings.rust_env_input,
+            window,
+            cx,
+            "LIBGL_NOERROR=1",
+            seed_env,
+            |this, value, cx| {
+                this.settings.data.rust_engine.renderer_env = value;
+                this.save_settings_now(cx);
+            },
+        );
+
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(rem(12.0))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(rem(10.0))
+                    .child(role_icon("smartphone", 18.0, ColorRole::ON_SURFACE_VARIANT))
+                    .child(
+                        m3_type(div(), TypeRole::LabelLarge)
+                            .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                            .child(if on_mobile {
+                                "Mobile build — these options are live."
+                            } else {
+                                "Mobile only — the desktop build shows them for \
+                                 reference; they apply to the Android engine."
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(rem(10.0))
+                    .child(
+                        m3_type(div(), TypeRole::LabelLarge)
+                            .text_color(color(ColorRole::ON_SURFACE))
+                            .child("Resolution scale"),
+                    )
+                    .child(
+                        m3_type(div(), TypeRole::LabelMedium)
+                            .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                            .child(format!(
+                                "{}%",
+                                self.settings.data.rust_engine.resolution_scale
+                            )),
+                    ),
+            )
+            .child(MaterialSlider::new(&res_scale, "Resolution scale"))
+            .child(
+                m3_type(div(), TypeRole::LabelLarge)
+                    .text_color(color(ColorRole::ON_SURFACE))
+                    .child("Renderer env overrides"),
+            )
+            .child(
+                TextField::new("java-set-rust-env", &env_input)
+                    .w_full()
+                    .variant(TextFieldVariant::Outlined)
+                    .shape(TextFieldShape::Rounded),
+            )
+            .child(
+                m3_type(div(), TypeRole::BodySmall)
+                    .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                    .child("KEY=VALUE per line — the Zalith-style renderer environment (LIBGL_* variables)."),
+            );
+
+        settings_block(
+            "java-set-mobile-block",
+            "smartphone",
+            "Mobile options",
+            "The fourth option group: knobs that only make sense on the mobile Rust engine.",
+            body,
+        )
+    }
+
+    // ── Section: Graphic engine (the Zalith renderer list) ──────────────────
+
+    fn render_settings_graphic_engine(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        // The renderer list researched from the Zalith launcher sources
+        // (ZalithLauncher + ZalithLauncher2 `game/renderer/renderers/*.kt`):
+        // the ids are Zalith's own renderer identifiers.
+        const ZALITH_RENDERERS: [(&str, &str, &str); 8] = [
+            (
+                "opengles2",
+                "GL4ES",
+                "The default mobile renderer — gl4es wraps desktop OpenGL for phone GPUs.",
+            ),
+            (
+                "opengles3",
+                "Krypton Wrapper (NG GL4ES)",
+                "Next-generation GL4ES with OpenGL ES 3, for modern Minecraft builds.",
+            ),
+            (
+                "opengles3_mobileglues",
+                "MobileGlES",
+                "The MobileGlES OpenGL ES 3 renderer (a Zalith renderer plugin).",
+            ),
+            (
+                "vulkan_zink",
+                "Vulkan Zink",
+                "Mesa Zink — desktop OpenGL on top of a Vulkan driver.",
+            ),
+            (
+                "opengles3_desktopgl_zink_kopper",
+                "Kopper Zink",
+                "Zink + Kopper: Vulkan-backed desktop GL with window support.",
+            ),
+            (
+                "gallium_virgl",
+                "VirGL",
+                "virglrenderer — a virtualized desktop GPU in software.",
+            ),
+            (
+                "gallium_freedreno",
+                "Freedreno (Adreno)",
+                "Mesa Freedreno driver for Qualcomm Adreno GPUs.",
+            ),
+            (
+                "gallium_panfrost",
+                "Panfrost (Mali)",
+                "Mesa Panfrost driver for ARM Mali GPUs.",
+            ),
+        ];
+
+        let selected_renderer = self.settings.data.rust_engine.renderer.clone();
+        let mut renderer_items: Vec<ListItem> = Vec::new();
+        for (idx, (id, name, description)) in ZALITH_RENDERERS.iter().enumerate() {
+            let view_item = cx.entity().downgrade();
+            let picked = id.to_string();
+            let picked_name = *name;
+            renderer_items.push(
+                ListItem::new(format!("java-set-renderer-{idx}"), *name)
+                    .supporting(*description)
+                    .trailing(ListTrailing::Radio(selected_renderer == *id))
+                    .selected(selected_renderer == *id)
+                    .on_click(move |_, _window, cx| {
+                        let _ = view_item.update(cx, |this, cx| {
+                            this.settings.data.rust_engine.renderer = picked.clone();
+                            this.settings.status =
+                                Some((format!("Graphic engine: {picked_name}"), false));
+                            this.save_settings_now(cx);
+                        });
+                    }),
+            );
+        }
+        let renderer_body = div()
+            .flex()
+            .flex_col()
+            .gap(rem(6.0))
+            .child(segmented_list(renderer_items));
+        let renderer_block = settings_block(
+            "java-set-renderer-block",
+            "auto_awesome",
+            "Graphic engine",
+            "The Zalith launcher renderer list — pick the GPU path the Rust engine uses.",
+            renderer_body,
+        );
+
+        // Engine options pulled from Zalith's game settings.
+        let engine_mem = Self::ensure_stepped_slider(
+            &mut self.settings.rust_mem_slider,
+            cx,
+            self.settings.data.rust_engine.memory_mb as f32,
+            256.,
+            16384.,
+            256.,
+            |this, mb, cx| {
+                this.settings.data.rust_engine.memory_mb = mb;
+                this.save_settings_now(cx);
+            },
+        );
+        let seed_args = self.settings.data.rust_engine.jvm_args.clone();
+        let args_input = Self::ensure_settings_input(
+            &mut self.settings.rust_args_input,
+            window,
+            cx,
+            "Extra engine args, space separated",
+            seed_args,
+            |this, value, cx| {
+                this.settings.data.rust_engine.jvm_args = value;
+                this.save_settings_now(cx);
+            },
+        );
+
+        let options_body = div()
+            .flex()
+            .flex_col()
+            .gap(rem(10.0))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(rem(10.0))
+                    .child(
+                        m3_type(div(), TypeRole::LabelLarge)
+                            .text_color(color(ColorRole::ON_SURFACE))
+                            .child("Memory allocation"),
+                    )
+                    .child(
+                        m3_type(div(), TypeRole::LabelMedium)
+                            .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                            .child(format!(
+                                "{} MB",
+                                self.settings.data.rust_engine.memory_mb
+                            )),
+                    ),
+            )
+            .child(MaterialSlider::new(&engine_mem, "Engine memory"))
+            .child(
+                m3_type(div(), TypeRole::LabelLarge)
+                    .text_color(color(ColorRole::ON_SURFACE))
+                    .child("Engine args"),
+            )
+            .child(
+                TextField::new("java-set-rust-args", &args_input)
+                    .w_full()
+                    .variant(TextFieldVariant::Outlined)
+                    .shape(TextFieldShape::Rounded),
+            )
+            .child(switch_row(
+                cx,
+                "java-set-rust-isolation",
+                "Version isolation",
+                "Each instance runs in its own working directory.",
+                self.settings.data.rust_engine.version_isolation,
+                |this, on, _window, cx| {
+                    this.settings.data.rust_engine.version_isolation = *on;
+                    this.save_settings_status("Version isolation saved.", cx);
+                },
+            ))
+            .child(switch_row(
+                cx,
+                "java-set-rust-integrity",
+                "Skip the game integrity check",
+                "Start without re-checking the game files (Zalith ships the same switch).",
+                self.settings.data.rust_engine.skip_integrity_check,
+                |this, on, _window, cx| {
+                    this.settings.data.rust_engine.skip_integrity_check = *on;
+                    this.save_settings_status("Integrity check saved.", cx);
+                },
+            ))
+            .child(switch_row(
+                cx,
+                "java-set-rust-autoruntime",
+                "Auto-pick the java runtime",
+                "Let the engine choose the detected runtime (Zalith's auto-pick).",
+                self.settings.data.rust_engine.auto_pick_java_runtime,
+                |this, on, _window, cx| {
+                    this.settings.data.rust_engine.auto_pick_java_runtime = *on;
+                    this.save_settings_status("Runtime pick saved.", cx);
+                },
+            ));
+        let options_block = settings_block(
+            "java-set-rust-options-block",
+            "tune",
+            "Engine options",
+            "The rest of Zalith's game settings, mapped onto this engine: memory, \
+             args, version isolation, integrity check and runtime pick.",
+            options_body,
+        );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(rem(12.0))
+            .child(renderer_block)
+            .child(options_block)
             .into_any_element()
     }
 
