@@ -10,7 +10,7 @@
 use gpui_kit::component::input::InputState;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use gpui_kit_material::icons::{Icon as MaterialIcon, Symbol};
+use gpui_kit_material::icons::Icon as MaterialIcon;
 use gpui_kit_material::prelude::*;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -58,43 +58,12 @@ enum JavaRuntimeState {
 
 // ─── Material helpers ───────────────────────────────────────────────────────
 
-/// Resolve a Material Symbol by upstream name once, falling back to any
-/// catalog symbol if a name is unavailable in the pinned font catalog.
-pub(super) fn symbol(name: &str) -> Symbol {
-    Symbol::named(name).unwrap_or_else(|| {
-        tracing::warn!("Material symbol `{name}` is not in the catalog");
-        Symbol::all().next().expect("Material Symbols catalog is non-empty")
-    })
-}
+// The icon/symbol/color helpers moved into the canonical GUI library
+// (`src/lib/gui`) — re-exported here so every `use super::*` consumer
+// (settings, dialogs, skins…) keeps working unchanged.
+pub(super) use crate::lib::gui::{button_icon, hex_rgba, role_icon, symbol};
 
-/// A standalone icon colored with an M3 color role.
-pub(super) fn role_icon(name: &str, size: f32, role: ColorRole) -> MaterialIcon {
-    MaterialIcon::from(symbol(name))
-        .size(px(size))
-        .color(Hsla::from(color(role)))
-}
-
-/// An icon for a `MaterialButton`/`SplitButton`, which supplies its own
-/// content color from the button's M3 palette.
-pub(super) fn button_icon(name: &str) -> MaterialIcon {
-    MaterialIcon::from(symbol(name))
-}
-
-/// Apply an M3 type role (family, size, line height and weight).
-pub(super) fn m3_type<E: Styled>(element: E, role: TypeRole) -> E {
-    let scale = role.scale();
-    element
-        .font_family(scale.font_family)
-        .text_size(scale.font_size)
-        .line_height(scale.line_height)
-        .font_weight(FontWeight(scale.font_weight as f32))
-}
-
-/// `0xRRGGBB` + alpha -> GPUI `Rgba`.
-pub(super) fn hex_rgba(hex: u32, alpha: f32) -> Rgba {
-    let a = (alpha.clamp(0.0, 1.0) * 255.0) as u32;
-    rgba((hex << 8) | a)
-}
+pub(super) use crate::lib::gui::widgets::m3_type;
 
 pub(super) fn format_count(n: u64) -> String {
     if n >= 1_000_000 {

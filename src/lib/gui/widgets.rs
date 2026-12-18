@@ -1,0 +1,293 @@
+//! The canonical widget set — one anatomy per visual pattern.
+//!
+//! Every surface (topbar, Discover, Settings, dialogs) builds from these
+//! parts instead of hand-rolled `div()` chains, so the same pattern never
+//! grows two different looks:
+//!
+//! - [`m3_type`]        — apply an M3 type role to any styled element
+//! - [`icon_badge`]     — rounded leading badge with a Material Symbol
+//! - [`avatar_initial`] — colored circle carrying the account's initial
+//! - [`status_chip`]    — status dot + label pill
+//! - [`section_header`] — pane heading + supporting line
+//! - [`info_row`]       — label-left / value-right fact row
+//! - [`block_card`]     — the standard settings block card
+//! - [`empty_state`]    — icon + title + body placeholder pane
+//! - [`action_button`]  — a labeled tonal button bound to the view
+//! - [`menu_trigger`]   — the standard dropdown trigger (tonal, caret)
+//! - [`menu_item`]     — a dropdown item deep-linked into a view handler
+//! - [`menu_select`]    — a `label: value` trigger for single-choice menus
+
+// The widget set is complete by design; the consumer surfaces land across
+// this session's sub-commits — the allowance is dropped once every widget
+// is wired in.
+#![allow(dead_code)]
+
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+use gpui_kit_material::prelude::*;
+
+use super::symbols::{button_icon, hex_rgba, role_icon};
+use super::tokens::{radius, sp, R_CARD, SP_1, SP_2, SP_3, SP_5};
+
+/// Apply an M3 type role (family, size, line height and weight).
+pub(crate) fn m3_type<E: Styled>(element: E, role: TypeRole) -> E {
+    let scale = role.scale();
+    element
+        .font_family(scale.font_family)
+        .text_size(scale.font_size)
+        .line_height(scale.line_height)
+        .font_weight(FontWeight(scale.font_weight as f32))
+}
+
+/// A rounded leading badge with a Material Symbol — the icon chip that
+/// heads every settings block and list row.
+pub(crate) fn icon_badge(
+    icon_name: &str,
+    container: ColorRole,
+    on_container: ColorRole,
+) -> Div {
+    div()
+        .size(rem(2.25))
+        .rounded(px(13.0))
+        .bg(color(container))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(role_icon(icon_name, 19.0, on_container))
+}
+
+/// A colored circle carrying the first letter of an account name.
+pub(crate) fn avatar_initial(name: &str, kind: &str) -> Div {
+    let (container, on_container) = if kind == "offline" {
+        (
+            ColorRole::TERTIARY_CONTAINER,
+            ColorRole::ON_TERTIARY_CONTAINER,
+        )
+    } else {
+        (
+            ColorRole::SECONDARY_CONTAINER,
+            ColorRole::ON_SECONDARY_CONTAINER,
+        )
+    };
+    div()
+        .size(px(30.0))
+        .rounded_full()
+        .bg(color(container))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            m3_type(div(), TypeRole::LabelLarge)
+                .text_color(color(on_container))
+                .child(
+                    name.chars()
+                        .next()
+                        .map(|c| c.to_uppercase().to_string())
+                        .unwrap_or_else(|| "?".into()),
+                ),
+        )
+}
+
+/// A status dot + label pill (topbar account trigger, Account profile card).
+pub(crate) fn status_chip(dot_hex: u32, label: &str) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(sp(SP_1))
+        .px(px(10.0))
+        .py(px(4.0))
+        .rounded_full()
+        .bg(color(ColorRole::SURFACE_CONTAINER_HIGHEST))
+        .child(div().size(px(8.0)).rounded_full().bg(hex_rgba(dot_hex, 1.0)))
+        .child(
+            m3_type(div(), TypeRole::LabelMedium)
+                .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                .child(label.to_string()),
+        )
+}
+
+/// Section heading inside a content pane.
+pub(crate) fn section_header(title: &str, subtitle: &str) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(
+            m3_type(div(), TypeRole::HeadlineSmall)
+                .text_color(color(ColorRole::ON_SURFACE))
+                .child(title.to_string()),
+        )
+        .child(
+            m3_type(div(), TypeRole::BodyMedium)
+                .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                .child(subtitle.to_string()),
+        )
+}
+
+/// A label-left / value-right information row (facts like paths and sizes).
+pub(crate) fn info_row(label: &str, value: String) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(sp(SP_3))
+        .child(
+            m3_type(div(), TypeRole::BodyMedium)
+                .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                .child(label.to_string()),
+        )
+        .child(
+            m3_type(div(), TypeRole::LabelLarge)
+                .text_color(color(ColorRole::ON_SURFACE))
+                .max_w(px(420.0))
+                .truncate()
+                .child(value),
+        )
+}
+
+/// The standard settings block card: icon badge + title + supporting line
+/// heading a body — the one block every settings section is built from.
+pub(crate) fn block_card(
+    id: impl Into<ElementId>,
+    icon_name: &'static str,
+    title: &'static str,
+    supporting: &str,
+    body: impl IntoElement,
+) -> AnyElement {
+    MaterialCard::new(id, CardVariant::Filled)
+        .rounded(radius(R_CARD))
+        .w_full()
+        .p(sp(SP_5))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(sp(SP_3))
+                .pb(sp(SP_3))
+                .child(icon_badge(
+                    icon_name,
+                    ColorRole::SECONDARY_CONTAINER,
+                    ColorRole::ON_SECONDARY_CONTAINER,
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(rem(1.0))
+                        .child(
+                            m3_type(div(), TypeRole::TitleMedium)
+                                .text_color(color(ColorRole::ON_SURFACE))
+                                .child(title.to_string()),
+                        )
+                        .child(
+                            m3_type(div(), TypeRole::BodySmall)
+                                .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                                .child(supporting.to_string()),
+                        ),
+                ),
+        )
+        .child(body)
+        .into_any_element()
+}
+
+/// A centered placeholder pane: icon + title + supporting body.
+pub(crate) fn empty_state(icon_name: &str, title: &str, body: &str) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(sp(SP_2))
+        .py(rem(6.0))
+        .child(role_icon(icon_name, 56.0, ColorRole::OUTLINE))
+        .child(
+            m3_type(div(), TypeRole::TitleMedium)
+                .text_color(color(ColorRole::ON_SURFACE))
+                .child(title.to_string()),
+        )
+        .child(
+            m3_type(div(), TypeRole::BodyMedium)
+                .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                .child(body.to_string()),
+        )
+}
+
+/// A labeled tonal action button bound to the owning view.
+pub(crate) fn action_button<T: 'static>(
+    cx: &Context<T>,
+    id: &'static str,
+    icon_name: &'static str,
+    label: &'static str,
+    on_click: impl Fn(&mut T, &ClickEvent, &mut Window, &mut Context<T>) + 'static,
+) -> MaterialButton {
+    material_button(id, ButtonVariant::Tonal)
+        .button_size(ButtonSize::Small)
+        .icon(button_icon(icon_name))
+        .child(label.to_string())
+        .on_click(cx.listener(on_click))
+}
+
+/// The standard dropdown trigger: a tonal small button with the pattern's
+/// icon in trailing (caret) position — the same anatomy for the topbar
+/// account menu and the Discover Sort by / View menus.
+pub(crate) fn menu_trigger(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    icon_name: &str,
+) -> MaterialButton {
+    material_button(id, ButtonVariant::Tonal)
+        .button_size(ButtonSize::Small)
+        .icon(button_icon(icon_name))
+        .icon_position(ButtonIconPosition::Trailing)
+        .child(label.into().to_string())
+}
+
+/// A dropdown item whose activation runs `on_click` on the owning view.
+pub(crate) fn menu_item<V: 'static>(
+    label: impl Into<SharedString>,
+    icon_name: &str,
+    selected: bool,
+    view: &WeakEntity<V>,
+    on_click: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+) -> MaterialMenuItem {
+    let view = view.clone();
+    MaterialMenuItem::new(label)
+        .leading(button_icon(icon_name))
+        .selected(selected)
+        .on_click(move |_, window, cx| {
+            let _ = view.update(cx, |this, cx| on_click(this, window, cx));
+        })
+}
+
+/// A `label: value` single-choice dropdown (Sort by / View): the trigger
+/// shows the active value, the active item carries the check.
+pub(crate) fn menu_select<V: 'static>(
+    id: &'static str,
+    label: &str,
+    icon_name: &str,
+    value: &str,
+    options: &[&str],
+    active: usize,
+    view: &WeakEntity<V>,
+    on_pick: impl Fn(&mut V, usize, &mut Window, &mut Context<V>) + Clone + 'static,
+) -> MenuPopup {
+    let trigger = menu_trigger(id, format!("{label}: {value}"), icon_name);
+    let menu = MaterialMenu::new(format!("{id}-menu")).items(options.iter().enumerate().map(
+        |(idx, option)| {
+            let view = view.clone();
+            let on_pick = on_pick.clone();
+            menu_item(*option, icon_name, idx == active, &view, move |this, window, cx| {
+                on_pick(this, idx, window, cx)
+            })
+        },
+    ));
+    MenuPopup::new(format!("{id}-popup"), trigger, menu)
+}
