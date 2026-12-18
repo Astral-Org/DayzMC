@@ -321,10 +321,6 @@ pub struct JavaClientView {
     instances: Vec<InstanceConfig>,
     java_runtime: JavaRuntimeState,
     jdk_warning_dismissed: bool,
-    // The Horizon engine (the Rust mode) on the Home page: the located
-    // desktop client build, plus the status note after an action.
-    horizon_client: Option<std::path::PathBuf>,
-    horizon_note: Option<(String, bool)>,
     focus_handle: FocusHandle,
 
     // Content entrance stagger.
@@ -689,8 +685,6 @@ impl JavaClientView {
             instances: instances::load_java_instances(),
             java_runtime: JavaRuntimeState::Unknown,
             jdk_warning_dismissed: false,
-            horizon_client: crate::launcher::horizon::find_client(),
-            horizon_note: None,
             focus_handle: cx.focus_handle(),
             content_anim_start_ms: now,
             dialogs,
@@ -1608,214 +1602,6 @@ impl JavaClientView {
                 None
             };
 
-        // The Horizon engine (the Rust mode) lives on the Home page too —
-        // reachable from inside the Java UI, not only on Engine Select.
-        // Built? Launch it. Not built? The card says how to compile it
-        // yourself (there is no CI that does it for you).
-        let horizon_bin = self.horizon_client.clone();
-        let horizon_note = self.horizon_note.clone();
-        let horizon_status: AnyElement = if let Some(bin) = &horizon_bin {
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(rem(12.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(rem(2.0))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(rem(6.0))
-                                .child(
-                                    div()
-                                        .size(rem(10.0))
-                                        .rounded_full()
-                                        .bg(color(ColorRole::PRIMARY)),
-                                )
-                                .child(
-                                    m3_type(div(), TypeRole::BodySmall)
-                                        .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                                        .child("Build detected"),
-                                )
-                                .child(
-                                    m3_type(div(), TypeRole::BodySmall)
-                                        .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .child(format!("{}", bin.display())),
-                                ),
-                        )
-                        .child(
-                            m3_type(div(), TypeRole::BodySmall)
-                                .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                                .child(
-                                    "Runs detached — its files stay in the \
-                                     launcher data folder.",
-                                ),
-                        ),
-                )
-                .child(
-                    material_button("java-horizon-play", ButtonVariant::Filled)
-                        .button_size(ButtonSize::Medium)
-                        .icon(button_icon("play_arrow"))
-                        .child("Play Horizon")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(bin) = this.horizon_client.clone() {
-                                match crate::launcher::horizon::launch(&bin) {
-                                    Ok(()) => {
-                                        this.set_notice(
-                                            format!(
-                                                "Horizon client launched: {}",
-                                                bin.display()
-                                            ),
-                                            false,
-                                            cx,
-                                        );
-                                        this.horizon_note = None;
-                                    }
-                                    Err(err) => {
-                                        let msg =
-                                            format!("Horizon launch failed: {err}");
-                                        this.set_notice(msg.clone(), true, cx);
-                                        this.horizon_note = Some((msg, true));
-                                    }
-                                }
-                                cx.notify();
-                            }
-                        })),
-                )
-                .into_any_element()
-        } else {
-            div()
-                .flex()
-                .flex_col()
-                .gap(rem(8.0))
-                .child(
-                    m3_type(div(), TypeRole::BodySmall)
-                        .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                        .child("No build yet — compile it yourself (no CI):"),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .rounded(px(10.0))
-                        .bg(color(ColorRole::SURFACE_CONTAINER_HIGHEST))
-                        .px(rem(10.0))
-                        .py(rem(6.0))
-                        .child(
-                            m3_type(div(), TypeRole::BodySmall)
-                                .text_color(color(ColorRole::ON_SURFACE))
-                                .child("cd Horizon && ./ci/build-desktop.sh fast"),
-                        ),
-                )
-                .into_any_element()
-        };
-        let horizon_card: AnyElement = MaterialCard::new(
-            "java-home-horizon",
-            CardVariant::Filled,
-        )
-        .rounded(px(16.0))
-        .w(px(560.0))
-        .p(rem(14.0))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(rem(10.0))
-                // Header: icon, title/subtitle, recheck.
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(rem(10.0))
-                        .child(
-                            div()
-                                .size(rem(36.0))
-                                .rounded(px(13.0))
-                                .bg(color(ColorRole::TERTIARY_CONTAINER))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(role_icon(
-                                    "rocket_launch",
-                                    19.0,
-                                    ColorRole::ON_TERTIARY_CONTAINER,
-                                )),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(rem(1.0))
-                                .child(
-                                    m3_type(div(), TypeRole::TitleMedium)
-                                        .text_color(color(ColorRole::ON_SURFACE))
-                                        .child("Horizon engine"),
-                                )
-                                .child(
-                                    m3_type(div(), TypeRole::BodySmall)
-                                        .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                                        .child(
-                                            "The Rust reimplementation of \
-                                             Minecraft: Java Edition",
-                                        ),
-                                ),
-                        )
-                        .child(
-                            IconButton::new(
-                                "java-horizon-recheck",
-                                button_icon("refresh"),
-                                "Rescan for a Horizon build",
-                            )
-                            .button_size(ButtonSize::Small)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.horizon_client =
-                                    crate::launcher::horizon::find_client();
-                                this.horizon_note = match &this.horizon_client {
-                                    Some(bin) => Some((
-                                        format!(
-                                            "Horizon build detected: {}",
-                                            bin.display()
-                                        ),
-                                        false,
-                                    )),
-                                    None => Some((
-                                        "Still no Horizon build — run the build \
-                                         command below."
-                                            .to_string(),
-                                        true,
-                                    )),
-                                };
-                                cx.notify();
-                            })),
-                        ),
-                )
-                .child(horizon_status)
-                .when_some(horizon_note, |el, (msg, is_error)| {
-                    el.child(
-                        m3_type(div(), TypeRole::BodySmall)
-                            .text_color(color(if is_error {
-                                ColorRole::ERROR
-                            } else {
-                                ColorRole::ON_SURFACE_VARIANT
-                            }))
-                            .child(msg),
-                    )
-                }),
-        )
-        .into_any_element();
-
         // QoL: "Your instances" rail, refreshed after create/import/install
         // (`refresh_instances`).
         let instance_count = self.instances.len();
@@ -1997,7 +1783,6 @@ impl JavaClientView {
                             .child(hero)
                             .child(action_block)
                             .when_some(jdk_warning, |el, warning| el.child(warning))
-                            .child(horizon_card),
                     )
                     .child(instances_section)
                     .child(footer),

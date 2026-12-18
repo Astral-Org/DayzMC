@@ -1,6 +1,5 @@
 # Rust build output
 /target/
-/Horizon/source/target/
 
 # Build script output (build.sh / build.bat / build.ps1)
 /Build/

@@ -1,10 +1,9 @@
 [workspace]
 resolver = "2"
 members = ["."]
-# The Horizon engine tree is its own cargo workspace, and the android
-# libraries under src/android (the mobile-java crate) build on their own —
-# neither belongs to the launcher's workspace.
-exclude = ["Horizon", "src/android/lib/mobile-java"]
+# The android libraries under src/android (the mobile-java crate) build on
+# their own — they do not belong to the launcher's workspace.
+exclude = ["src/android"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,7 +11,7 @@ edition = "2021"
 rust-version = "1.80"
 license = "GPL-3.0-or-later"
 authors = ["xREJENx"]
-repository = "https://github.com/Astral-Org/DayzMC"
+repository = "https://github.com/Fola-Org/FolaMC"
 
 
 [workspace.dependencies]
@@ -40,7 +39,7 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Material 3 Expressive launcher for Horizon (Minecraft Rust Edition)"
+description = "Material 3 Expressive Minecraft launcher"
 readme = "README.md"
 
 [[bin]]
