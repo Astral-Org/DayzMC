@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">FolaMC</string>
+    <string name="engine_title">FolaMC · Mobile Java Engine</string>
+    <string name="engine_loading">Loading engine…</string>
+    <string name="engine_missing">Native library not loaded — the APK is missing libdayzmc_mobile_java.so for this device\'s ABI.</string>
+    <string name="probe_button">Probe engine</string>
+    <string name="install_hint">This shell is the P0 phase of the Android launcher: it verifies the engine library and reports the pipeline configuration the desktop launcher shares with it.</string>
+</resources>

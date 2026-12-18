@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  FolaMC Android shell — the installer identity of the launcher's mobile
+  side. `package` below is the installer location on the device
+  (org.fola.folamc); versionCode/versionName are stamped in by
+  `build.sh` (aapt2 link --version-code/--version-name).
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.fola.folamc">
+
+    <!-- P1+ downloads runtime bundles and version metadata. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application
+        android:label="@string/app_name"
+        android:icon="@mipmap/launcher"
+        android:theme="@style/Theme.FolaMC"
+        android:extractNativeLibs="false"
+        android:allowBackup="true"
+        android:supportsRtl="true">
+
+        <!-- The engine shell: loads libdayzmc_mobile_java.so and shows the
+             probe report. Rotations must not recreate the activity while a
+             JVM is attached (P2+), hence the configChanges pin. -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode|smallestScreenSize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
