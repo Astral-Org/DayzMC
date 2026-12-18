@@ -13,8 +13,8 @@
 //! - `javasidemenu` the Java client's navigation rail (side menu)
 //! - `m3pill`     Material 3 Expressive pill button
 //! - `splitpill`  Material 3 Expressive split button
-//! - `gui`        the canonical widget library — tokens + one anatomy per
-//!                visual pattern (badges, chips, rows, block cards, menus)
+//! - `gui`        the canonical widget library: tokens + one anatomy per
+//!   visual pattern (badges, chips, rows, block cards, menus)
 
 pub mod assets;
 pub mod gui;

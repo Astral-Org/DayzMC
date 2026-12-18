@@ -140,6 +140,8 @@ FolaMC/
 │   ├── launcher/                      # logic parts (auth, versions, config, …)
 │   ├── ui/                            # window shell (root view)
 │   ├── lib/                           # shared components, each in its own folder
+│   │   ├── gui/                       # the canonical widget library: design
+│   │   │                              # tokens + one anatomy per visual pattern
 │   │   ├── loginscreen/  modeselect/  javaclient/  javasidemenu/
 │   │   ├── m3pill/  splitpill/  assets/
 │   │   └── …

@@ -264,6 +264,10 @@ pub(crate) fn menu_item<V: 'static>(
 
 /// A `label: value` single-choice dropdown (Sort by / View): the trigger
 /// shows the active value, the active item carries the check.
+// A menu builder needs the trigger identity, the choice list AND the
+// handler; a params struct would hide the call sites' meaning without
+// shrinking the surface.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn menu_select<V: 'static>(
     id: &'static str,
     label: &str,
