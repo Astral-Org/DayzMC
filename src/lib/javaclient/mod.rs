@@ -64,7 +64,7 @@ enum JavaRuntimeState {
 pub(super) use crate::lib::gui::{button_icon, hex_rgba, role_icon, symbol};
 pub(super) use crate::lib::gui::tokens::{radius, sp, R_CARD, R_ROW, SP_2, SP_3, SP_5};
 pub(super) use crate::lib::gui::widgets::{
-    avatar_initial, block_card, menu_item, menu_trigger, status_chip,
+    avatar_initial, block_card, menu_item, menu_select, menu_trigger, status_chip,
 };
 
 pub(super) use crate::lib::gui::widgets::m3_type;
@@ -1232,8 +1232,8 @@ impl JavaClientView {
                         // Account entry (primary): username + status chip.
                         // The dropdown's FIRST item is the account name —
                         // it deep-links to Settings ▸ Account (the full
-                        // account manager); then the sections below:
-                        // account management and logout.
+                        // account manager: profile, saved accounts, the
+                        // "Add account" menu); then add/update/logout.
                         let username = crate::launcher::data::active_username()
                             .unwrap_or_else(|| "Not signed in".into());
                         let kind_label = match crate::launcher::data::active_account_kind()
@@ -1244,89 +1244,52 @@ impl JavaClientView {
                             _ => "No active session",
                         };
                         let status = crate::launcher::data::account_status();
-                        let account_menu = MaterialMenu::new("java-account-menu")
-                            .item({
-                                let view_item = cx.entity().downgrade();
-                                MaterialMenuItem::new(username.clone())
-                                    .leading(button_icon("account_circle"))
-                                    .supporting_text(kind_label)
-                                    .divider(true)
-                                    .on_click(move |_, _, cx| {
-                                        let _ = view_item.update(cx, |this, cx| {
-                                            this.open_settings(
-                                                settings::SECTION_ACCOUNT,
-                                                cx,
-                                            );
-                                        });
-                                    })
-                            })
-                            .item({
-                                let view_item = cx.entity().downgrade();
-                                MaterialMenuItem::new("Add new account")
-                                    .leading(button_icon("person_add"))
-                                    .on_click(move |_, _, cx| {
-                                        let _ = view_item.update(cx, |this, cx| {
-                                            this.open_settings(
-                                                settings::SECTION_ACCOUNT,
-                                                cx,
-                                            );
-                                        });
-                                    })
-                            })
-                            .item({
-                                let view_item = cx.entity().downgrade();
-                                MaterialMenuItem::new("Update profile")
-                                    .leading(button_icon("refresh"))
-                                    .supporting_text(
-                                        "Refreshes your Microsoft token",
-                                    )
-                                    .divider(true)
-                                    .on_click(move |_, _, cx| {
-                                        let _ = view_item.update(cx, |this, cx| {
-                                            this.update_profile(cx);
-                                        });
-                                    })
-                            })
-                            .item({
-                                let view_item = cx.entity().downgrade();
-                                MaterialMenuItem::new("Logout")
-                                    .leading(button_icon("logout"))
-                                    .on_click(move |_, _, cx| {
-                                        let _ = view_item.update(cx, |this, cx| {
-                                            this.logout(cx);
-                                        });
-                                    })
-                            });
-                        let account_trigger = material_button(
-                            "java-account",
-                            ButtonVariant::Tonal,
-                        )
-                        .button_size(ButtonSize::Small)
-                        .icon(button_icon("account_circle"))
-                        .icon_position(ButtonIconPosition::Trailing)
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(
-                                    m3_type(div(), TypeRole::LabelLarge)
-                                        .text_color(color(ColorRole::ON_SURFACE))
-                                        .child(username),
-                                )
-                                .child(
-                                    div()
-                                        .size(px(7.0))
-                                        .rounded_full()
-                                        .bg(hex_rgba(status.dot_hex(), 1.0)),
-                                )
-                                .child(
-                                    m3_type(div(), TypeRole::LabelSmall)
-                                        .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                                        .child(status.label()),
-                                ),
-                        );
+                        let view = cx.entity().downgrade();
+                        let account_menu = MaterialMenu::new("java-account-menu").items([
+                            menu_item(
+                                username.clone(),
+                                "account_circle",
+                                false,
+                                &view,
+                                |this, _window, cx| {
+                                    this.open_settings(settings::SECTION_ACCOUNT, cx);
+                                },
+                            )
+                            .supporting_text(kind_label)
+                            .divider(true),
+                            menu_item(
+                                "Add new account",
+                                "person_add",
+                                false,
+                                &view,
+                                |this, _window, cx| {
+                                    this.open_settings(settings::SECTION_ACCOUNT, cx);
+                                },
+                            ),
+                            menu_item(
+                                "Update profile",
+                                "refresh",
+                                false,
+                                &view,
+                                |this, _window, cx| {
+                                    this.update_profile(cx);
+                                },
+                            )
+                            .supporting_text("Refreshes your Microsoft token")
+                            .divider(true),
+                            menu_item(
+                                "Logout",
+                                "logout",
+                                false,
+                                &view,
+                                |this, _window, cx| {
+                                    this.logout(cx);
+                                },
+                            ),
+                        ]);
+                        let account_trigger =
+                            menu_trigger("java-account", username.clone(), "account_circle")
+                                .child(status_chip(status.dot_hex(), status.label()));
                         MenuPopup::new("java-account-popup", account_trigger, account_menu)
                     })
                     .child(
@@ -2341,35 +2304,28 @@ impl JavaClientView {
             .child(tab_row);
 
         // ── Controls row: real dropdown menus for sort + view ─────────────
+        // Both ride the lib's `menu_select` (same trigger anatomy, same
+        // item anatomy, checkmark on the active value — one menu system
+        // across the whole launcher).
         let sort_label = SORT_LABELS[sort_idx.min(SORT_LABELS.len() - 1)];
-        let sort_trigger = material_button("java-discover-sort", ButtonVariant::Tonal)
-            .button_size(ButtonSize::Small)
-            .icon(button_icon("sort"))
-            .icon_position(ButtonIconPosition::Trailing)
-            .child(format!("Sort by: {sort_label}"));
-        let sort_menu = MaterialMenu::new("java-discover-sort-menu").items(
-            SORT_LABELS
-                .iter()
-                .enumerate()
-                .map(|(i, label)| {
-                    let view_item = view.clone();
-                    MaterialMenuItem::new(*label)
-                        .selected(i == sort_idx)
-                        .leading(button_icon("sort"))
-                        .on_click(move |_, _, cx| {
-                            let _ = view_item.update(cx, |this, cx| {
-                                if this.discover_sort != i {
-                                    this.discover_sort = i;
-                                    this.discover_items_dirty = true;
-                                    let now = this.now_ms();
-                                    this.note_content_changed(now);
-                                    cx.notify();
-                                }
-                            });
-                        })
-                }),
+        let sort_popup = menu_select(
+            "java-discover-sort",
+            "Sort by",
+            "sort",
+            sort_label,
+            &SORT_LABELS,
+            sort_idx,
+            &view,
+            |this, idx, _window, cx| {
+                if this.discover_sort != idx {
+                    this.discover_sort = idx;
+                    this.discover_items_dirty = true;
+                    let now = this.now_ms();
+                    this.note_content_changed(now);
+                    cx.notify();
+                }
+            },
         );
-        let sort_popup = MenuPopup::new("java-discover-sort-popup", sort_trigger, sort_menu);
 
         // A view count of 0 renders every fetched project ("Unlimited") —
         // the list is virtualized, so it costs nothing extra.
@@ -2380,34 +2336,30 @@ impl JavaClientView {
             .find(|(count, _)| *count == view_count)
             .map(|(_, label)| *label)
             .unwrap_or("30");
-        let view_trigger = material_button("java-discover-view", ButtonVariant::Tonal)
-            .button_size(ButtonSize::Small)
-            .icon(button_icon("arrow_drop_down"))
-            .icon_position(ButtonIconPosition::Trailing)
-            .child(format!("View: {view_label}"));
-        let view_menu = MaterialMenu::new("java-discover-view-menu").items(
-            view_options
-                .iter()
-                .map(|(count, label)| {
-                    let view_item = view.clone();
-                    let picked = *count;
-                    MaterialMenuItem::new(*label)
-                        .selected(picked == view_count)
-                        .leading(button_icon("grid_view"))
-                        .on_click(move |_, _, cx| {
-                            let _ = view_item.update(cx, |this, cx| {
-                                if this.discover_view != picked {
-                                    this.discover_view = picked;
-                                    this.discover_items_dirty = true;
-                                    let now = this.now_ms();
-                                    this.note_content_changed(now);
-                                    cx.notify();
-                                }
-                            });
-                        })
-                }),
+        let view_active = view_options
+            .iter()
+            .position(|(count, _)| *count == view_count)
+            .unwrap_or(0);
+        let view_labels: Vec<&str> = view_options.iter().map(|(_, l)| *l).collect();
+        let view_popup = menu_select(
+            "java-discover-view",
+            "View",
+            "grid_view",
+            view_label,
+            &view_labels,
+            view_active,
+            &view,
+            move |this, idx, _window, cx| {
+                let picked = view_options[idx].0;
+                if this.discover_view != picked {
+                    this.discover_view = picked;
+                    this.discover_items_dirty = true;
+                    let now = this.now_ms();
+                    this.note_content_changed(now);
+                    cx.notify();
+                }
+            },
         );
-        let view_popup = MenuPopup::new("java-discover-view-popup", view_trigger, view_menu);
 
         let controls = div()
             .w_full()
