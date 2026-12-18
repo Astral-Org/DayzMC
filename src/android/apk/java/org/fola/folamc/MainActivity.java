@@ -27,7 +27,7 @@ import android.widget.TextView;
  */
 public final class MainActivity extends Activity {
 
-    private static final float SP = TypedValue.COMPLEX_UNIT_SP;
+    private static final int SP = TypedValue.COMPLEX_UNIT_SP;
 
     private TextView probeView;
 

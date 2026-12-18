@@ -2,8 +2,8 @@
 <!--
   FolaMC Android shell — the installer identity of the launcher's mobile
   side. `package` below is the installer location on the device
-  (org.fola.folamc); versionCode/versionName are stamped in by
-  `build.sh` (aapt2 link --version-code/--version-name).
+  (org.fola.folamc); versionCode and versionName are stamped in by
+  build.sh (aapt2 link with the version-code and version-name flags).
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.fola.folamc">
