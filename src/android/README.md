@@ -1,60 +1,74 @@
 # Android (`src/android/`)
 
-`lib/` stores the repository's Android library — everything the Android
-side of FolaMC needs:
+The repository's Android side has two parts:
 
-| Library | What it is | Used by |
+| Piece | What it is | Output |
 | --- | --- | --- |
-| `lib/mobile-java/` | the `dayzmc-mobile-java` crate: runs Minecraft: Java Edition's JVM on Android (P0 pipeline model; FFI lands in P2+) | the `3 Android` build target and the future launcher APK |
+| `lib/mobile-java/` | the `dayzmc-mobile-java` crate: runs Minecraft: Java Edition's JVM on Android (P0 pipeline model, FFI from P2+) | `libdayzmc_mobile_java.{a,so,rlib}` |
+| `apk/` | the app shell: `AndroidManifest.xml` (installer location `org.fola.folamc`), resources, the `Engine` JNI bridge class and `MainActivity` — framework-only, no Gradle, no AndroidX | the installable `FolaMC-<version>-<abi>.apk` |
 
-The library is deliberately zero-dependency at P0, so plain `cargo build`
-cross-compiles it for Android with **no Android SDK, no JDK, no aapt2/d8 —
-only `rustup target add <abi>`**. It is not part of the desktop launcher's
-cargo workspace (`exclude = ["src/android"]` in the root `Cargo.toml`) and
-builds on its own.
-
-Quick reference (from the repository root):
+Picking target `3` in `build.sh` produces the **signed .apk installer**:
 
 ```bash
-# Build the launcher's Android runtime for arm64-v8a (the default ABI)
-./build.sh            # pick 3 (Android), or:
+FOLAMC_TARGETS=3 ./build.sh
+# -> Build/android/FolaMC-0.1.0-arm64.apk      (org.fola.folamc, adb install -r …)
+
+# Several ABIs in one universal APK:
+FOLAMC_ANDROID_ABIS="aarch64-linux-android armv7-linux-androideabi" \
 FOLAMC_TARGETS=3 ./build.sh
 
-# More ABIs (rust target triples)
-FOLAMC_ANDROID_ABIS="aarch64-linux-android armv7-linux-androideabi" ./build.sh
-
-# Sanity-check the crate on its own
-cd src/android/lib/mobile-java && cargo check && cargo test
+# The old Rust-only library flow (CI — no APK, no SDK):
+FOLAMC_ANDROID_LIB_ONLY=1 FOLAMC_TARGETS=3 ./build.sh
+# -> Build/android/<abi>/libdayzmc_mobile_java.{a,rlib}
 ```
 
-Artifacts land in `Build/android/<abi>/` — `libdayzmc_mobile_java.a`
-(link straight into an Android app) and `libdayzmc_mobile_java.rlib`,
-with **nothing but Rust**. When an Android NDK is available
-(`FOLAMC_ANDROID_NDK` or `ANDROID_HOME/ndk`), the build additionally
-produces `libdayzmc_mobile_java.so` — the shared object an APK embeds
-under `lib/<abi>/` — by linking a cdylib through the NDK clang
-(`cargo rustc -- --crate-type cdylib`). The `.so` needs the NDK because a
-shared library links against Android's bionic; the `.a`/`.rlib` forms do
-not, which is why the Rust-only build always works.
+## How the APK is built
 
-**The rustup target is verified, not assumed.** The build script checks
-`rustup target list --installed` first and installs the missing target in
-the open — the old silent `rustup target add` let a missing rustup or a
-network hiccup fall through to `error[E0463]: can't find crate for std`.
-If the install ever fails, the exact command is printed:
+1. **Rust** — the crate ships the `.a`/`.rlib` library artifacts with plain
+   cargo (the rustup target is verified, never silently installed; a
+   missing target prints the exact
+   `rustup target add aarch64-linux-android` fix instead of dying with
+   E0463).
+2. **Toolchain, bootstrapped once** — on a bare machine the script
+   downloads what is missing into `Build/.cache/` (~2 GB, one time): a
+   Temurin 17 JDK (no `javac` found), the Android SDK cmdline-tools with
+   `build-tools;34.0.0` + `platforms;android-34`, and an NDK. An existing
+   `ANDROID_HOME` / `ANDROID_SDK_ROOT` / `FOLAMC_ANDROID_SDK` is reused
+   as-is, and `FOLAMC_ANDROID_NDK` points at a specific NDK if you have
+   one.
+3. **`.so`** — `cargo rustc -- --crate-type cdylib` links the shared
+   library through the NDK's **lowest-API** clang wrapper
+   (`aarch64-linux-android21-clang`), so the library loads from minSdk 21
+   up — the highest-API wrapper would silently have excluded almost every
+   device.
+4. **Pack** — `aapt2 compile/link` the `apk/` shell against the platform
+   jar (versionCode from the date, versionName from `FOLAMC_VERSION`),
+   `javac` + `d8` (`--min-api 21`) the activity, add `classes.dex` and the
+   `.so` (STORED) under `lib/<abi>/`, `zipalign -p` (page-aligned, required
+   by `extractNativeLibs="false"`), then sign with `apksigner` using the
+   generated sideload keystore `Build/.cache/folamc-debug.keystore`
+   (alias/password `folamc`) and verify.
 
-```bash
-rustup target add aarch64-linux-android
-```
+The icons come from the launcher's own `src/lib/assets/{96,256}/…`
+(with one source of truth, no binary duplicates in `src/android/`).
 
-**Why there is no launcher-UI APK from this repository:** the desktop
-launcher is built with `gpui-kit`, whose platform backends cover Linux,
-macOS, Windows and the web — Android is not one of them, so the desktop
-UI cannot be compiled into an APK. The Android launcher app is assembled
-by [Astral-ports](https://github.com/Fola-Org/Astral-ports) — the
-Jetpack Compose / Material 3 port of the launcher plus the Rust engine
-port — and this repository feeds it the `dayzmc-mobile-java` runtime
-library built by the `3 Android` target. To produce an installable APK,
-build this target for the ABIs you need and build the port in
-Astral-ports (its `Android/` folder carries its own build flow and CI
-badge).
+## What the app does at P0
+
+`MainActivity` loads `libdayzmc_mobile_java.so` and calls the crate's two
+exported JNI entry points (`Engine.nativeVersion` / `Engine.nativeProbe`,
+hand-rolled in `src/jni.rs` over `NewStringUTF` — the crate stays
+zero-dependency). The probe screen shows the live engine report: the
+catalog mapping (1.7.10 → jre8, 1.20.4 → jre17, 1.21 → jre21), the three
+renderer backends and the default JVM heap/GC. That is the honest minimum:
+the APK is really installable, really loads the Rust engine, and really
+talks to it — the P1/P2 features (runtime download, JVM start, renderer
+pick) grow into this shell.
+
+## The full-UI Android launcher
+
+The desktop launcher's UI framework (gpui-kit) has no Android backend, so
+the launcher UI in the APK would not build today. The full Material 3
+launcher app is the
+[Astral-ports](https://github.com/Fola-Org/Astral-ports) project, which
+links the same `dayzmc-mobile-java` library built by this target — this
+repository's APK is the engine shell, and both share the library.

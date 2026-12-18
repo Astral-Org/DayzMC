@@ -77,7 +77,8 @@ Build/
 ├── linux/bin/folamc            # the binary
 ├── linux/bin/FolaMC-<arch>.AppImage
 ├── macos/bin/folamc
-└── android/<abi>/libdayzmc_mobile_java.{a,rlib}   # + .so when an NDK is present
+├── android/FolaMC-<version>-<abi>.apk   # the installer (org.fola.folamc)
+└── android/<abi>/libdayzmc_mobile_java.{a,so,rlib}
 ```
 
 Non-interactive (same picker, pre-answered):
@@ -97,21 +98,34 @@ cd FolaMC
 cargo run --release
 ```
 
-### Build the Android target
+### Build the Android target (the .apk installer)
 
-The Android target needs **nothing but Rust** — no Android SDK, no JDK, no
-aapt2/d8. It builds the launcher's Android runtime library
-([`src/android/lib/mobile-java`](src/android/README.md)) with plain cargo:
+`FOLAMC_TARGETS=3 ./build.sh` packs a **signed, installable APK** —
+`Build/android/FolaMC-<version>-arm64.apk`, installer location
+`org.fola.folamc` — built from this repository's own app shell
+([`src/android/apk`](src/android/README.md)) plus the
+`dayzmc-mobile-java` engine library:
 
 ```bash
 FOLAMC_TARGETS=3 ./build.sh
-# -> Build/android/aarch64-linux-android/libdayzmc_mobile_java.{a,rlib}
-# With an Android NDK on the machine it also links libdayzmc_mobile_java.so,
-# the shared object an APK embeds under lib/<abi>/.
+# -> Build/android/FolaMC-0.1.0-arm64.apk   (adb install -r …)
 
-# More ABIs:
+# More ABIs in one APK:
 FOLAMC_ANDROID_ABIS="aarch64-linux-android armv7-linux-androideabi" ./build.sh
+# -> Build/android/FolaMC-0.1.0-universal.apk
+
+# The old Rust-only library flow (for CI — no APK, no SDK needed):
+FOLAMC_ANDROID_LIB_ONLY=1 FOLAMC_TARGETS=3 ./build.sh
+# -> Build/android/<abi>/libdayzmc_mobile_java.{a,rlib}
 ```
+
+On the first Android build the script bootstraps what a bare machine is
+missing — a JDK, the SDK build-tools + platform jar and an NDK — into
+`Build/.cache/` (one-time, ~2 GB; an existing `ANDROID_HOME` or
+`FOLAMC_ANDROID_SDK` is reused as-is). The APK is signed with a generated
+sideload keystore (`Build/.cache/folamc-debug.keystore`, alias and
+password `folamc`) — fine for `adb install` and manual sharing; ship a
+store release through your own keystore.
 
 The build script **verifies** that each rustup target is installed (and
 installs a missing one in the open, printing
@@ -119,13 +133,15 @@ installs a missing one in the open, printing
 skipped install is what produced the old
 `error[E0463]: can't find crate for std`.
 
-The desktop launcher UI itself cannot be an APK: its UI framework
-(gpui-kit) ships Linux/macOS/Windows/Web backends only. The installable
-Android launcher app is assembled by
-[Astral-ports](https://github.com/Fola-Org/Astral-ports) — the Jetpack
-Compose / Material 3 launcher port plus the Rust engine port — which links
-the `dayzmc-mobile-java` library this target produces. See
-[`src/android/README.md`](src/android/README.md) for the full flow.
+The desktop launcher UI itself cannot ship inside the APK yet: its UI
+framework (gpui-kit) has Linux/macOS/Windows/Web backends only. The APK
+therefore carries the engine shell — the native library plus a
+framework-only activity that loads it and reports its probe — and the
+full-UI Android launcher is assembled by
+[Astral-ports](https://github.com/Fola-Org/Astral-ports), the Jetpack
+Compose / Material 3 port that links the same `dayzmc-mobile-java`
+library. See [`src/android/README.md`](src/android/README.md) for the
+full flow.
 
 ---
 
@@ -169,7 +185,10 @@ FolaMC/
 │   │   ├── loginscreen/  modeselect/  javaclient/  javasidemenu/
 │   │   ├── m3pill/  splitpill/  assets/
 │   │   └── …
-│   └── android/lib/mobile-java/       # the launcher's Android runtime library
+│   └── android/
+│       ├── apk/                       # the installer shell: manifest
+│       │                              # (org.fola.folamc), res, Engine+Activity
+│       └── lib/mobile-java/           # the launcher's Android runtime library
 ├── Build/                             # build-script output (gitignored)
 ├── Docs/                              # internal reference docs
 ├── dplan/                             # implementation plan records
