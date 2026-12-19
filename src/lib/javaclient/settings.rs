@@ -371,6 +371,9 @@ impl JavaClientView {
         self.settings.status = None;
         self.settings_panel_t = M3Motion::spatial(0.0, now);
         self.settings_panel_t.set_target(1.0, now);
+        // The first section is already on screen; don't slide it again.
+        self.settings_section_t = M3Motion::spatial(1.0, now);
+        self.settings_section_dir = 1.0;
         if self.settings.section == SECTION_RESOURCES {
             self.start_storage_scan(cx);
         }
@@ -394,7 +397,13 @@ impl JavaClientView {
     /// Change the settings section (nav click).
     fn set_settings_section(&mut self, section: usize, cx: &mut Context<Self>) {
         if self.settings.section != section {
+            let now = self.now_ms();
+            // Slide toward the direction the nav moved (right for later
+            // sections, left for earlier ones) and fade the new pane in.
+            self.settings_section_dir = if section > self.settings.section { 1.0 } else { -1.0 };
             self.settings.section = section;
+            self.settings_section_t = M3Motion::spatial(0.0, now);
+            self.settings_section_t.set_target(1.0, now);
             if section == SECTION_RESOURCES && self.settings.storage.is_none() {
                 self.start_storage_scan(cx);
             }
@@ -794,6 +803,8 @@ impl JavaClientView {
             .inset_0()
             .bg(color(ColorRole::SURFACE))
             .opacity((0.2 + 0.8 * panel_p).clamp(0.0, 1.0))
+            // A small settle from below as the page opens; 0 at rest.
+            .pt(px(10.0 * (1.0 - panel_p)))
             .flex()
             .flex_col()
             .child(top)
@@ -868,6 +879,11 @@ impl JavaClientView {
             .find(|entry| entry.0 == section)
             .map(|entry| entry.1)
             .unwrap_or("Settings");
+        let motion_p = self
+            .settings_section_t
+            .sample(self.now_ms())
+            .clamp(0.0, 1.0);
+        let slide = self.settings_section_dir * 18.0 * (1.0 - motion_p);
 
         let pane = match section {
             SECTION_ACCOUNT => self.render_settings_account(cx),
@@ -896,11 +912,23 @@ impl JavaClientView {
             .flex()
             .flex_col()
             .gap(rem(14.0))
-            .child(section_header(
-                title,
-                "Changes save to settings.json the moment you make them.",
-            ))
-            .child(pane)
+            // Relative paint offset instead of margin: the slide never
+            // reflows the page or the scroll extent, and once settled it is 0.
+            .child(
+                div()
+                    .w_full()
+                    .relative()
+                    .left(px(slide))
+                    .opacity((0.35 + 0.65 * motion_p).clamp(0.0, 1.0))
+                    .flex()
+                    .flex_col()
+                    .gap(rem(14.0))
+                    .child(section_header(
+                        title,
+                        "Changes save to settings.json the moment you make them.",
+                    ))
+                    .child(pane),
+            )
             .into_any_element()
     }
 

@@ -298,6 +298,12 @@ impl JavaClientView {
         let now = self.now_ms();
         let _ = self.skin_state.is_animating(now);
         let preview_p = self.skin_state.preview_t.sample(now_ms).clamp(0.0, 1.0);
+        // Same nav-switch entrance as Home/Discover: the page fades/settles
+        // in when the rail selects Skins, without re-running on skin clicks.
+        let page_p = self
+            .content_anim_progress(now_ms, 0)
+            .1
+            .clamp(0.0, 1.0);
         let selection = self.skin_state.selection;
         let view = cx.entity().downgrade();
 
@@ -703,6 +709,8 @@ impl JavaClientView {
             .flex()
             .flex_col()
             .bg(color(ColorRole::SURFACE))
+            .opacity((0.35 + 0.65 * page_p).clamp(0.0, 1.0))
+            .pt(px(8.0 * (1.0 - page_p)))
             .child(
                 div()
                     .flex_1()

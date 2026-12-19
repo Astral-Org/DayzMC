@@ -373,6 +373,10 @@ pub struct JavaClientView {
     // The fullscreen Settings page (three groups; see `settings`).
     settings: SettingsState,
     settings_panel_t: M3Motion,
+    /// Expressive slide/fade for switching sections from the Settings menu.
+    /// Sampled only while the page is open and the spring is unsettled.
+    settings_section_t: M3Motion,
+    settings_section_dir: f32,
     // M3E rotating shape background, animated on the Home tab only.
     home_bg: home_bg::HomeBackground,
     entrance_hero: M3Motion,
@@ -765,6 +769,8 @@ impl JavaClientView {
             skin_state: SkinState::new(now),
             settings: SettingsState::new(stored),
             settings_panel_t: M3Motion::spatial(0.0, now),
+            settings_section_t: M3Motion::spatial(1.0, now),
+            settings_section_dir: 1.0,
             home_bg: home_bg::HomeBackground::new(0x2A10_F3C1 & 0xFFFF, now),
             entrance_hero: M3Motion::spatial(0.0, now),
             entrance_footer: M3Motion::spatial(0.0, now),
@@ -1290,12 +1296,15 @@ impl JavaClientView {
         if self.tick_dialogs(now_ms) {
             animating = true;
         }
-        // The Settings page entrance spring (sampled every frame while
-        // the page is open).
+        // The Settings page entrance spring and the section-switch slide
+        // (sampled only while the page is open and a spring is unsettled —
+        // settled frames request nothing).
         if self.settings.open {
-            let _ = self.settings_panel_t.sample(now_ms);
-            if self.settings_panel_t.unsettled {
-                animating = true;
+            for m in [&mut self.settings_panel_t, &mut self.settings_section_t] {
+                let _ = m.sample(now_ms);
+                if m.unsettled {
+                    animating = true;
+                }
             }
         }
         // The 3D skin preview's idle spin only ticks while the Skins tab is
