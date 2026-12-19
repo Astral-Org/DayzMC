@@ -31,9 +31,11 @@
 # (e.g. Arch's `yay -S android-ndk`, installed under /opt/android-ndk*)
 # or boots one through sdkmanager; the SDK build-tools + platform jar
 # are bootstrapped once into Build/.cache/ (or an existing writable
-# ANDROID_HOME / FOLAMC_ANDROID_SDK is reused). FOLAMC_ANDROID_LIB_ONLY=1
-# keeps the Rust-only library flow for CI. Windows cross-builds from
-# Linux need mingw-w64 (apt install mingw-w64).
+# ANDROID_HOME / FOLAMC_ANDROID_SDK is reused). The NDK is needed even
+# for the library flow: launcher-core's crypto (rustls' ring) runs C
+# build scripts when cross-building. FOLAMC_ANDROID_LIB_ONLY=1 keeps
+# the library-only flow for CI (no APK, no javac/aapt2). Windows
+# cross-builds from Linux need mingw-w64 (apt install mingw-w64).
 #
 # The APK dexing step downloads R8 from Google Maven / the R8 CI bucket
 # (one-time, into Build/.cache/r8/) because build-tools 34.0.0's bundled
@@ -548,6 +550,11 @@ ensure_android_ndk() {
         say "==> android: using system NDK at $sys_ndk"
         ANDROID_NDK_RESOLVED="$sys_ndk"; return 0
     fi
+    # No system NDK — bootstrapping one needs sdkmanager, which needs an
+    # SDK (and a JDK for java). Both are reused as-is when present, so
+    # only a truly bare machine pays the download.
+    ensure_android_jdk || return 1
+    ensure_android_sdk || return 1
     local sdk="${ANDROID_SDK_RESOLVED:?}"
     local found; found="$(ls -1d "$sdk"/ndk/* 2>/dev/null | sort -V | tail -1 || true)"
     if [ -n "$found" ]; then ANDROID_NDK_RESOLVED="$found"; return 0; fi
@@ -614,6 +621,31 @@ find_android_clang() {
     printf '%s\n' "$wrapper"
 }
 
+# Put the NDK clang where the `cc` crate finds it. rustls' ring runs a
+# C build script when cross-building for android and looks for
+# `<triple>-clang` (or CC_<triple>); `-Clinker` alone does not reach
+# build scripts, so a machine whose PATH lacks the NDK would die with
+# "failed to find tool aarch64-linux-android-clang" in cc-rs.
+use_ndk_clang_for_rust() {
+    local abi="$1"
+    local clang
+    clang="$(find_android_clang "$abi")"
+    [ -n "$clang" ] || return 1
+    local bin
+    bin="$(dirname "$clang")"
+    case ":$PATH:" in
+        *":$bin:"*) ;;
+        *) export PATH="$bin:$PATH" ;;
+    esac
+    local triple_up="${abi//-/_}"
+    triple_up="${triple_up^^}"
+    export "CC_${triple_up}=$clang"
+    if [ -x "$bin/llvm-ar" ]; then
+        export "AR_${triple_up}=$bin/llvm-ar"
+    fi
+    return 0
+}
+
 # Download R8 (the standalone dexer — same codebase as D8, but a version
 # that does NOT have the anonymous-inner-class NPE that build-tools 34.0.0's
 # bundled d8 hits).
@@ -658,9 +690,21 @@ ensure_r8() {
 build_android() {
     local abi outdir artifacts=()
 
+    # Since the launcher bridge linked launcher-core into the crate, its
+    # crypto (rustls' ring) runs C build scripts under
+    # `cargo build --target <abi>` too — so the NDK clang is needed for
+    # the .a/.rlib artifacts, not only the cdylib. Resolve it up front
+    # (a system NDK wins; the bootstrap path pulls the JDK/SDK only when
+    # the NDK itself is missing) and hand it to the `cc` crate.
+    ensure_android_ndk || return 1
+
     for abi in $ANDROID_ABIS; do
         if ! ensure_android_target "$abi"; then
             note "android: build failed for $abi (the rustup target is not installed)"
+            return 1
+        fi
+        if ! use_ndk_clang_for_rust "$abi"; then
+            note "android: no NDK clang wrapper for $abi — cannot cross-build launcher-core"
             return 1
         fi
         say "==> android: cargo build --target $abi --release (dayzmc-mobile-java)"
@@ -687,7 +731,6 @@ build_android() {
 
     ensure_android_jdk || return 1
     ensure_android_sdk || return 1
-    ensure_android_ndk || return 1
 
     local -a so_abis=()
     local clang
@@ -726,7 +769,13 @@ build_android_apk() {
     pj="$(ls -d "$sdk"/platforms/*/android.jar 2>/dev/null | sort -V | tail -1 || true)"
     [ -n "$bt" ] && [ -n "$pj" ] || { note "android apk: build-tools/platform jar missing — rerun the build"; return 1; }
 
+    # The version the desktop shows: FOLAMC_VERSION when set (release
+    # builds pass their own number in — desktop parity), otherwise the
+    # DEFAULT_VERSION constant from src/version.rs — the same single
+    # source the launcher core compiles in (crate::version). No ENV
+    # needed anywhere.
     local ver="${FOLAMC_VERSION:-}"
+    [ -n "$ver" ] || ver="$(sed -n 's/^pub const DEFAULT_VERSION: &str = "\(.*\)";$/\1/p' "$ROOT/src/version.rs" | head -n1)"
     [ -n "$ver" ] || ver="0.1.0"
     local vcode; vcode="$(date +%y%m%d 2>/dev/null || echo 1)"
     [ "${#vcode}" -eq 6 ] || vcode=1

@@ -11,13 +11,14 @@ Picking target `3` in `build.sh` produces the **signed .apk installer**:
 
 ```bash
 FOLAMC_TARGETS=3 ./build.sh
-# -> Build/android/FolaMC-0.1.0-arm64.apk      (org.fola.folamc, adb install -r …)
+# -> Build/android/FolaMC-0.1.0_1a-arm64.apk  (org.fola.folamc, adb install -r …)
 
 # Several ABIs in one universal APK:
 FOLAMC_ANDROID_ABIS="aarch64-linux-android armv7-linux-androideabi" \
 FOLAMC_TARGETS=3 ./build.sh
 
-# The old Rust-only library flow (CI — no APK, no SDK):
+# The library-only flow (CI — no APK, no javac/aapt2; cross-building
+# launcher-core's crypto still needs the NDK, which the script resolves):
 FOLAMC_ANDROID_LIB_ONLY=1 FOLAMC_TARGETS=3 ./build.sh
 # -> Build/android/<abi>/libdayzmc_mobile_java.{a,rlib}
 ```
@@ -42,7 +43,9 @@ FOLAMC_ANDROID_LIB_ONLY=1 FOLAMC_TARGETS=3 ./build.sh
    up — the highest-API wrapper would silently have excluded almost every
    device.
 4. **Pack** — `aapt2 compile/link` the `apk/` tree against the platform
-   jar (versionCode from the date, versionName from `FOLAMC_VERSION`),
+   jar (versionCode from the date, versionName from `src/version.rs` —
+   `DEFAULT_VERSION`, the same source the launcher core compiles in;
+   `FOLAMC_VERSION` overrides it, desktop parity),
    `javac` + `d8` (`--min-api 21`) every Java class under `apk/java`
    (including the `ui/` subpackages), add `classes.dex` and the `.so`
    (STORED) under `lib/<abi>/`, `zipalign -p` (page-aligned, required by
@@ -93,11 +96,16 @@ reach.
 ## The JNI surface
 
 `apk/java/…/Launcher.java` binds `Java_org_fola_folamc_Launcher_*`
-(hand-rolled in `lib/mobile-java/src/launcher_jni.rs`, no `jni` crate):
-settings get/apply, account state/switch/sign-out/refresh, the
+(hand-rolled in `lib/mobile-java/src/launcher_exports.rs` — one
+`#[no_mangle]` panic-guarded shim per Java declaration, over the same
+raw JNI table as `jni.rs`, no `jni` crate): settings get/apply, account
+state/switch/sign-out/refresh, the
 device-code flow (start + one-shot poll), Ely.By + offline sign-in,
 instance list/create/import, the catalog surface (state, versions,
 loaders, fetch-all, search, items, the shared icon cache), client jars,
-storage scan, cache clear, folder repair, and the java-runtime note. The
-engine probe (`Engine.nativeVersion/nativeProbe`) lives on as the Home
-engine card.
+storage scan, cache clear, folder repair, and the java-runtime note.
+The engine probe (`Engine.nativeVersion/nativeProbe`) lives on as the
+Home engine card. The launcher version the topbar shows — and the APK's
+versionName — both come from `src/version.rs` (`DEFAULT_VERSION`, the
+exact file the desktop compiles), so mobile and desktop can never
+disagree.
