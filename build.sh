@@ -17,17 +17,23 @@
 #   Build/android/FolaMC-<version>-<abi>.apk   <- installable (org.fola.folamc)
 #   Build/android/<abi>/libdayzmc_mobile_java.{a,so,rlib}
 #
-# Non-interactive use (the same picker, pre-answered):
+# Flag manager / flag chooser:
 #
-#   FOLAMC_TARGETS="0 1 3" ./build.sh        (DAYZMC_TARGETS still works)
+#   ./build.sh --targets "0 1 3" --android-abi "aarch64-linux-android" --lib-only
+#   ./build.sh --choose-flags              # interactive menu for optional flags
+#   ./build.sh --help
 #
-# Requirements: Rust (rustup). Nothing else for the desktop targets — the
-# Android target bootstraps its own toolchain on first run (a JDK, the SDK
-# build-tools + platform jar and an NDK are downloaded once into
-# Build/.cache/, ~2 GB) or reuses an existing SDK (ANDROID_HOME /
-# FOLAMC_ANDROID_SDK). FOLAMC_ANDROID_LIB_ONLY=1 keeps the old
-# Rust-only library flow for CI. Windows cross-builds from Linux
-# need mingw-w64 (apt install mingw-w64).
+# Non-interactive use (env vars still work):
+#
+#   FOLAMC_TARGETS="0 1 3" ./build.sh
+#
+# Requirements: Rust (rustup). The Android target reuses a system NDK
+# (e.g. Arch's `yay -S android-ndk`, installed under /opt/android-ndk*)
+# or boots one through sdkmanager; the SDK build-tools + platform jar
+# are bootstrapped once into Build/.cache/ (or an existing writable
+# ANDROID_HOME / FOLAMC_ANDROID_SDK is reused). FOLAMC_ANDROID_LIB_ONLY=1
+# keeps the Rust-only library flow for CI. Windows cross-builds from
+# Linux need mingw-w64 (apt install mingw-w64).
 
 set -euo pipefail
 
@@ -37,8 +43,6 @@ cd "$ROOT"
 BIN_NAME=folamc
 CRATE_BIN=dayz-horizon-m3
 OS_NAMES=(windows linux macos android)
-# Android ABIs to build for (rust target triples). Override with
-# FOLAMC_ANDROID_ABIS="aarch64-linux-android armv7-linux-androideabi …".
 ANDROID_ABIS="${FOLAMC_ANDROID_ABIS:-aarch64-linux-android}"
 
 HOST="$(uname -s)"
@@ -60,12 +64,85 @@ fi
 command -v cargo >/dev/null 2>&1 || fail "cargo not found — install Rust first: https://rustup.rs"
 
 # ---------------------------------------------------------------------------
+# Flag manager / CLI options
+# ---------------------------------------------------------------------------
+
+usage() {
+    cat <<'EOF'
+FolaMC build — flag manager
+
+Usage:
+  ./build.sh [options]
+
+Options:
+  -t, --targets "0 1 3"       Targets to build (0 Windows, 1 Linux, 2 MacOS, 3 Android)
+  -a, --android-abi "abi..."  Android rust target triples (space-separated)
+      --lib-only              Android: build only the Rust library artifacts (no APK)
+      --no-appimage           Linux: skip the AppImage step
+      --clean                 Remove Build output directories before building
+      --choose-flags          Interactively choose optional flags (Android ABI, lib-only, …)
+  -h, --help                  Show this help
+
+Environment variables (still supported):
+  FOLAMC_TARGETS              Same as --targets
+  FOLAMC_ANDROID_ABIS         Same as --android-abi
+  FOLAMC_ANDROID_LIB_ONLY=1   Same as --lib-only
+  FOLAMC_ANDROID_SDK          Reuse an existing SDK (must be writable for installs)
+  FOLAMC_ANDROID_NDK          Reuse an existing NDK (e.g. /opt/android-ndk from yay)
+  ANDROID_HOME / ANDROID_SDK_ROOT  Same as FOLAMC_ANDROID_SDK
+EOF
+}
+
+TARGETS_ARG=""
+ANDROID_ABIS_ARG=""
+LIB_ONLY_FLAG=0
+NO_APPIMAGE_FLAG=0
+CLEAN_FLAG=0
+CHOOSE_FLAGS=0
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -t|--targets)
+            [ $# -ge 2 ] || fail "--targets requires a value"
+            TARGETS_ARG="$2"; shift 2 ;;
+        -a|--android-abi)
+            [ $# -ge 2 ] || fail "--android-abi requires a value"
+            ANDROID_ABIS_ARG="$2"; shift 2 ;;
+        --lib-only)
+            LIB_ONLY_FLAG=1; shift ;;
+        --no-appimage)
+            NO_APPIMAGE_FLAG=1; shift ;;
+        --clean)
+            CLEAN_FLAG=1; shift ;;
+        --choose-flags)
+            CHOOSE_FLAGS=1; shift ;;
+        -h|--help)
+            usage; exit 0 ;;
+        *)
+            fail "unknown option: $1 (try --help)" ;;
+    esac
+done
+
+if [ -n "$TARGETS_ARG" ]; then export FOLAMC_TARGETS="$TARGETS_ARG"; fi
+if [ -n "$ANDROID_ABIS_ARG" ]; then export FOLAMC_ANDROID_ABIS="$ANDROID_ABIS_ARG"; fi
+if [ "$LIB_ONLY_FLAG" = 1 ]; then export FOLAMC_ANDROID_LIB_ONLY=1; fi
+
+if [ -n "${FOLAMC_ANDROID_ABIS:-}" ]; then
+    ANDROID_ABIS="$FOLAMC_ANDROID_ABIS"
+fi
+
+clean_outputs() {
+    say "==> clean: removing previous build outputs (keeping caches)"
+    rm -rf Build/windows Build/linux Build/macos Build/android \
+           Build/.apk-work Build/.appimage
+}
+
+# ---------------------------------------------------------------------------
 # Target picker
 # ---------------------------------------------------------------------------
 
 pick_targets() {
     local answer token
-    # FOLAMC_TARGETS is the name; DAYZMC_TARGETS still works (old habit).
     if [ -n "${FOLAMC_TARGETS:-}" ]; then
         answer="$FOLAMC_TARGETS"
     elif [ -n "${DAYZMC_TARGETS:-}" ]; then
@@ -95,15 +172,39 @@ pick_targets() {
     [ "${#TARGETS[@]}" -gt 0 ] || fail "nothing selected"
 }
 
+choose_android_flags() {
+    local android_selected=0 t
+    for t in "${TARGETS[@]}"; do [ "$t" = android ] && android_selected=1; done
+    [ "$android_selected" = 1 ] || return 0
+
+    if [ -z "${FOLAMC_ANDROID_ABIS:-}" ] && { [ "$CHOOSE_FLAGS" = 1 ] || [ -t 0 ]; }; then
+        say ""
+        say "Android ABIs (space-separated rust triples, default: aarch64-linux-android)"
+        read -r -p "> " abi_answer || true
+        if [ -n "${abi_answer:-}" ]; then
+            export FOLAMC_ANDROID_ABIS="$abi_answer"
+            ANDROID_ABIS="$FOLAMC_ANDROID_ABIS"
+        fi
+    fi
+
+    if [ "${FOLAMC_ANDROID_LIB_ONLY:-0}" != "1" ] && { [ "$CHOOSE_FLAGS" = 1 ] || [ -t 0 ]; }; then
+        say ""
+        read -r -p "Build only the Rust libraries for Android (no APK)? [y/N] " lib_answer || true
+        case "${lib_answer:-}" in
+            [yY]*) export FOLAMC_ANDROID_LIB_ONLY=1 ;;
+        esac
+    fi
+}
+
 # ---------------------------------------------------------------------------
 # Launcher (desktop)
 # ---------------------------------------------------------------------------
 
-launcher_bin_path() { # $1 = target triple or empty (native)
+launcher_bin_path() {
     if [ -n "$1" ]; then echo "target/$1/release/$CRATE_BIN"; else echo "target/release/$CRATE_BIN"; fi
 }
 
-build_launcher() { # $1 = os name
+build_launcher() {
     local os="$1" triple=""
     local cargo_args=(--release)
 
@@ -148,8 +249,13 @@ build_launcher() { # $1 = os name
 # ---------------------------------------------------------------------------
 
 build_appimage() {
+    if [ "$NO_APPIMAGE_FLAG" = 1 ]; then
+        note "appimage: skipped (--no-appimage)"
+        return 0
+    fi
+
     local arch
-    arch="$(uname -m)" # x86_64 / aarch64
+    arch="$(uname -m)"
 
     local appdir="Build/.appimage/FolaMC.AppDir"
     rm -rf "$appdir"
@@ -174,7 +280,6 @@ DESKTOP
     printf '#!/bin/sh\nexec "$(dirname "$0")/usr/bin/folamc" "$@"\n' > "$appdir/AppRun"
     chmod +x "$appdir/AppRun"
 
-    # appimagetool: downloaded once, extracted so no FUSE is required.
     local cache="Build/.cache/appimagetool-$arch"
     if [ ! -x "$cache/squashfs-root/AppRun" ]; then
         say "==> appimagetool: fetching (one-time, into $cache)"
@@ -193,34 +298,10 @@ DESKTOP
 }
 
 # ---------------------------------------------------------------------------
-# Android — runtime libraries + the INSTALLABLE APK (org.fola.folamc).
-#
-# The failure this replaces: target 3 used to end with
-# libdayzmc_mobile_java.a / .rlib — library files, nothing installable,
-# and a note "no Android NDK found". The build now packs a real signed .apk:
-#
-#   1. Rust — rustup target VERIFIED (not silenced), cargo ships the
-#      .a/.rlib library artifacts with no SDK at all;
-#   2. toolchain — a JDK (javac/keytool), the SDK build-tools + platform
-#      jar and an NDK are located or bootstrapped ONCE into Build/.cache/
-#      (the same one-time pattern the AppImage tool already uses); an
-#      existing ANDROID_HOME / FOLAMC_ANDROID_SDK is reused as-is;
-#   3. .so — the cdylib each APK embeds under lib/<abi>/, linked through
-#      the NDK clang (the LOWEST-API wrapper, so the .so runs on minSdk 21
-#      rather than demanding the newest Android);
-#   4. APK — aapt2 + javac + d8 + zipalign -p + apksigner over the app
-#      shell in src/android/apk (package org.fola.folamc), signed with a
-#      generated sideload keystore in Build/.cache.
-#
-#   -> Build/android/FolaMC-<version>-<abi>.apk     (adb install -r …)
-#
-# FOLAMC_ANDROID_LIB_ONLY=1 stops after step 1 (the old Rust-only CI
-# flow). FOLAMC_ANDROID_SDK / FOLAMC_ANDROID_NDK point at an existing
-# SDK / NDK; FOLAMC_ANDROID_ABIS lists the rust target triples.
+# Android
 # ---------------------------------------------------------------------------
 
-# rust target triple -> Android ABI directory (lib/<abi>/ inside the APK)
-android_abi_dir() { # $1 = triple
+android_abi_dir() {
     case "$1" in
         aarch64-linux-android)   echo "arm64-v8a" ;;
         armv7-linux-androideabi) echo "armeabi-v7a" ;;
@@ -230,8 +311,7 @@ android_abi_dir() { # $1 = triple
     esac
 }
 
-# rust target triple -> short label for the APK file name
-android_abi_label() { # $1 = triple
+android_abi_label() {
     case "$1" in
         aarch64-linux-android)   echo "arm64" ;;
         armv7-linux-androideabi) echo "arm32" ;;
@@ -241,8 +321,7 @@ android_abi_label() { # $1 = triple
     esac
 }
 
-# Unzip without assuming `unzip` is installed (python3 also works).
-extract_zip() { # $1 = zip file, $2 = destination dir
+extract_zip() {
     if command -v unzip >/dev/null 2>&1; then
         unzip -q "$1" -d "$2"
     elif command -v python3 >/dev/null 2>&1; then
@@ -250,7 +329,6 @@ extract_zip() { # $1 = zip file, $2 = destination dir
 import sys, zipfile
 zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])
 PYEXTRACT
-        # zipfile does not keep the executable bits — restore them.
         find "$2" -type d -name bin -exec chmod +x {} + 2>/dev/null || true
         find "$2" -type f -path '*/bin/*' -exec chmod +x {} + 2>/dev/null || true
     else
@@ -258,8 +336,14 @@ PYEXTRACT
     fi
 }
 
-# A JDK (javac + keytool + java) for compiling the app shell, dexing and
-# signing. System one first, then a one-time Temurin 17 into Build/.cache.
+# Can we create/write inside $1 or its nearest existing ancestor?
+# (`[ -w ]` on a path that does not exist returns false — this walks up.)
+_dir_writable() {
+    local d="$1"
+    while [ -n "$d" ] && [ ! -e "$d" ]; do d="$(dirname "$d")"; done
+    [ -n "$d" ] && [ -d "$d" ] && [ -w "$d" ]
+}
+
 ensure_android_jdk() {
     if command -v javac >/dev/null 2>&1 && command -v keytool >/dev/null 2>&1 \
        && command -v java >/dev/null 2>&1; then
@@ -295,9 +379,6 @@ ensure_android_jdk() {
     return 0
 }
 
-# The Android SDK: an existing root is reused; otherwise cmdline-tools are
-# bootstrapped once and the pieces the APK needs are installed through
-# sdkmanager. Sets ANDROID_SDK_RESOLVED + ANDROID_SDKMGR.
 ensure_android_sdk() {
     local -a candidates=()
     [ -n "${FOLAMC_ANDROID_SDK:-}" ] && candidates+=("$FOLAMC_ANDROID_SDK")
@@ -307,16 +388,38 @@ ensure_android_sdk() {
 
     local sdk=""
     for c in "${candidates[@]:-}"; do
-        [ -n "$c" ] && [ -d "$c" ] && { sdk="$c"; break; }
+        [ -n "$c" ] || continue
+        if [ -d "$c" ]; then
+            if _dir_writable "$c"; then
+                sdk="$c"
+                break
+            else
+                note "android: ignoring non-writable SDK candidate: $c"
+            fi
+        fi
     done
-    # A brand-new bootstrap root also qualifies — it just does not exist yet.
-    [ -z "$sdk" ] && sdk="$ROOT/Build/.cache/android-sdk"
+
+    if [ -z "$sdk" ]; then
+        sdk="$ROOT/Build/.cache/android-sdk"
+        if ! _dir_writable "$sdk"; then
+            note "android: no writable SDK location found."
+            note "android: set FOLAMC_ANDROID_SDK to a writable SDK directory."
+            return 1
+        fi
+    fi
+    mkdir -p "$sdk" || { note "android: could not create SDK dir: $sdk"; return 1; }
 
     local sdkmgr=""
     for d in "$sdk"/cmdline-tools/latest/bin "$sdk"/cmdline-tools/*/bin; do
         [ -x "$d/sdkmanager" ] && { sdkmgr="$d/sdkmanager"; break; }
     done
     if [ -z "$sdkmgr" ]; then
+        if ! _dir_writable "$sdk"; then
+            note "android: the SDK at $sdk has no cmdline-tools and is not writable."
+            note "android: set FOLAMC_ANDROID_SDK to a writable directory, or install cmdline-tools there manually."
+            return 1
+        fi
+
         say "==> android: no Android SDK cmdline-tools — fetching (one-time, ~150 MB)"
         mkdir -p "$sdk/cmdline-tools" "Build/.cache"
         local z="Build/.cache/commandlinetools.zip"
@@ -331,8 +434,6 @@ ensure_android_sdk() {
             note "android: could not unpack the cmdline-tools (needs unzip or python3)"
             return 1
         fi
-        # The zip unpacks to a top-level 'cmdline-tools' dir — move it to
-        # <sdk>/cmdline-tools/latest, the layout sdkmanager expects.
         rm -rf "$sdk/cmdline-tools/latest"
         mv "Build/.cache/cmdline-tools-tmp/cmdline-tools" "$sdk/cmdline-tools/latest"
         rm -rf "Build/.cache/cmdline-tools-tmp" "$z"
@@ -340,15 +441,11 @@ ensure_android_sdk() {
         chmod +x "$sdk/cmdline-tools/latest/bin"/* 2>/dev/null || true
     fi
 
-    # Accept licenses. (`yes` dies of SIGPIPE under pipefail when
-    # sdkmanager exits — mask the pipeline result, not the real work.)
     say "==> android: accepting the Android SDK licenses (if any)"
     set +o pipefail
     yes | "$sdkmgr" --sdk_root="$sdk" --licenses >/dev/null 2>&1 || true
     set -o pipefail
 
-    # Install only what is missing: build-tools (aapt2/d8/zipalign/apksigner)
-    # and one platform jar to compile/link against.
     local -a missing=()
     [ -z "$(ls -1d "$sdk"/build-tools/* 2>/dev/null || true)" ] && missing+=("build-tools;34.0.0")
     [ -z "$(ls -d "$sdk"/platforms/*/android.jar 2>/dev/null || true)" ] && missing+=("platforms;android-34")
@@ -366,16 +463,44 @@ ensure_android_sdk() {
     return 0
 }
 
-# The NDK: the clang that links the .so against bionic. An existing
-# $SDK/ndk/* (or FOLAMC_ANDROID_NDK) wins; otherwise the newest pinned
-# release is installed through sdkmanager. Sets ANDROID_NDK_RESOLVED.
+# Detect a system NDK (Arch's `yay -S android-ndk`, AUR android-ndk-* etc.)
+# before falling back to downloading one through sdkmanager.
+find_system_ndk() {
+    local -a cands=()
+    [ -n "${ANDROID_NDK_HOME:-}" ] && cands+=("$ANDROID_NDK_HOME")
+    [ -n "${ANDROID_NDK_ROOT:-}" ] && cands+=("$ANDROID_NDK_ROOT")
+    [ -d /opt/android-ndk ] && cands+=(/opt/android-ndk)
+    for d in /opt/android-ndk-*; do
+        [ -d "$d" ] && cands+=("$d")
+    done
+    [ -d /usr/lib/android-ndk ] && cands+=(/usr/lib/android-ndk)
+    [ -d /usr/local/android-ndk ] && cands+=(/usr/local/android-ndk)
+    for c in "${cands[@]}"; do
+        if [ -d "$c/toolchains/llvm/prebuilt" ]; then
+            printf '%s\n' "$c"
+            return 0
+        fi
+    done
+    return 1
+}
+
 ensure_android_ndk() {
-    local ndk="${FOLAMC_ANDROID_NDK:-}"
-    if [ -n "$ndk" ] && [ -d "$ndk" ]; then ANDROID_NDK_RESOLVED="$ndk"; return 0; fi
+    # 1) Explicit override.
+    if [ -n "${FOLAMC_ANDROID_NDK:-}" ] && [ -d "$FOLAMC_ANDROID_NDK" ]; then
+        ANDROID_NDK_RESOLVED="$FOLAMC_ANDROID_NDK"; return 0
+    fi
+    # 2) System NDK (yay / pacman / AUR).
+    local sys_ndk
+    if sys_ndk="$(find_system_ndk)"; then
+        say "==> android: using system NDK at $sys_ndk"
+        ANDROID_NDK_RESOLVED="$sys_ndk"; return 0
+    fi
+    # 3) NDK inside the resolved SDK.
     local sdk="${ANDROID_SDK_RESOLVED:?}"
     local found; found="$(ls -1d "$sdk"/ndk/* 2>/dev/null | sort -V | tail -1 || true)"
     if [ -n "$found" ]; then ANDROID_NDK_RESOLVED="$found"; return 0; fi
 
+    # 4) Bootstrap through sdkmanager.
     say "==> android: installing the NDK (one-time, ~600 MB download / ~2 GB disk)"
     local log="Build/.cache/sdkmanager-ndk.log" sdkmgr="${ANDROID_SDKMGR:?}"
     if ! "$sdkmgr" --sdk_root="$sdk" "ndk;27.2.12479018" >"$log" 2>&1; then
@@ -392,9 +517,7 @@ ensure_android_ndk() {
     return 0
 }
 
-# Make sure $1 (a rust target triple) is installed. Errors carry the exact
-# command the user can run by hand.
-ensure_android_target() { # $1 = abi
+ensure_android_target() {
     if rustup target list --installed 2>/dev/null | grep -qx "$1"; then
         return 0
     fi
@@ -417,13 +540,13 @@ ensure_android_target() { # $1 = abi
     fi
 }
 
-# Find an NDK clang for a triple: FOLAMC_ANDROID_NDK, the resolved
-# bootstrap NDK, or the first NDK under ANDROID_HOME. Echoes the clang
-# wrapper path, or fails.
-find_android_clang() { # $1 = triple
+find_android_clang() {
     local ndk="${FOLAMC_ANDROID_NDK:-}"
     if [ -z "$ndk" ] && [ -n "${ANDROID_NDK_RESOLVED:-}" ]; then
         ndk="$ANDROID_NDK_RESOLVED"
+    fi
+    if [ -z "$ndk" ]; then
+        ndk="$(find_system_ndk 2>/dev/null || true)"
     fi
     if [ -z "$ndk" ] && [ -n "${ANDROID_HOME:-}" ]; then
         for d in "${ANDROID_HOME}"/ndk/*; do
@@ -434,11 +557,6 @@ find_android_clang() { # $1 = triple
     local bin
     bin="$(find "$ndk/toolchains/llvm/prebuilt" -maxdepth 2 -type d -name bin 2>/dev/null | head -1)"
     [ -n "$bin" ] || return 1
-    # <triple><api>-clang wrappers (e.g. aarch64-linux-android21-clang — note
-    # the API level follows the triple DIRECTLY, no dash). The LOWEST API
-    # keeps the .so loadable from minSdk 21 up; the previous `sort | tail -1`
-    # picked the highest and silently made the library unusable on most
-    # devices, and the old `-*-clang` glob never matched at all.
     local wrapper
     wrapper="$(find "$bin" -maxdepth 1 -name "$1*-clang" 2>/dev/null | sort | head -1)"
     [ -n "$wrapper" ] || return 1
@@ -448,7 +566,6 @@ find_android_clang() { # $1 = triple
 build_android() {
     local abi outdir artifacts=()
 
-    # Stage 1 — the Rust-only library artifacts (works with no SDK at all).
     for abi in $ANDROID_ABIS; do
         if ! ensure_android_target "$abi"; then
             note "android: build failed for $abi (the rustup target is not installed)"
@@ -476,12 +593,10 @@ build_android() {
         return 0
     fi
 
-    # Stage 2 — the toolchain: JDK, SDK build-tools + platform, NDK.
     ensure_android_jdk || return 1
     ensure_android_sdk || return 1
     ensure_android_ndk || return 1
 
-    # Stage 3 — the .so each APK embeds, linked through the NDK clang.
     local -a so_abis=()
     local clang
     for abi in $ANDROID_ABIS; do
@@ -497,10 +612,6 @@ build_android() {
             note "android: the .so build failed for $abi"
             return 1
         fi
-        # cargo rustc does not put the overridden cdylib next to the .a/.rlib:
-        # it lands under release/build/<pkg>/<hash>/out/ WITH a -<hash>
-        # suffix. Find the newest one and give it the canonical name —
-        # Android's System.loadLibrary needs lib<name>.so verbatim.
         local so
         so="$(find "src/android/lib/mobile-java/target/$abi/release" -type f \
                 -name 'libdayzmc_mobile_java*.so' -exec ls -t {} + 2>/dev/null | head -1)"
@@ -511,13 +622,9 @@ build_android() {
         so_abis+=("$abi")
     done
 
-    # Stage 4 — pack and sign the installer.
     build_android_apk "${so_abis[@]}" || return 1
 }
 
-# Pack the app shell (src/android/apk) + the built .so files into a signed,
-# installable APK. $@ = the rust triples whose .so exist. Tools come from the
-# resolved SDK: aapt2, javac, d8, zipalign, apksigner, keytool.
 build_android_apk() {
     local -a abis=("$@")
     [ "${#abis[@]}" -gt 0 ] || { note "android apk: no .so artifacts — nothing to package"; return 1; }
@@ -527,14 +634,11 @@ build_android_apk() {
     pj="$(ls -d "$sdk"/platforms/*/android.jar 2>/dev/null | sort -V | tail -1 || true)"
     [ -n "$bt" ] && [ -n "$pj" ] || { note "android apk: build-tools/platform jar missing — rerun the build"; return 1; }
 
-    # versionName: FOLAMC_VERSION (what the launcher itself shows) or the
-    # in-source default; versionCode: the date (each day supersedes the last).
     local ver="${FOLAMC_VERSION:-}"
     [ -n "$ver" ] || ver="0.1.0"
     local vcode; vcode="$(date +%y%m%d 2>/dev/null || echo 1)"
     [ "${#vcode}" -eq 6 ] || vcode=1
 
-    # One ABI -> its label; several -> "universal".
     local suffix="universal"
     [ "${#abis[@]}" -eq 1 ] && suffix="$(android_abi_label "${abis[0]}")"
     local out="Build/android/FolaMC-$ver-$suffix.apk"
@@ -546,8 +650,6 @@ build_android_apk() {
     mkdir -p "$work/gen" "$work/classes" "$work/dex" "$work/jni" \
              "$work/res/values" "$work/res/mipmap-xhdpi" "$work/res/mipmap-xxxhdpi"
 
-    # The launcher icons ship once in src/lib/assets — assemble the res tree
-    # from that single source of truth (no binary duplicates in src/android).
     cp "$apk_src"/res/values/*.xml "$work/res/values/"
     cp "$ROOT/src/lib/assets/96/Try2hardx/launcher.png"  "$work/res/mipmap-xhdpi/launcher.png"
     cp "$ROOT/src/lib/assets/256/Try2hardx/launcher.png" "$work/res/mipmap-xxxhdpi/launcher.png"
@@ -562,9 +664,6 @@ build_android_apk() {
         --java "$work/gen" "$work/res.zip" \
         || { note "android apk: aapt2 link failed"; return 1; }
 
-    # javac against the platform jar. -source 1.8 + -bootclasspath is the
-    # classic Android flow; newer JDKs that drop 1.8 need target 11, where
-    # javac only accepts the jar via -classpath (d8 --lib fixes the rest).
     say "==> android apk: javac + d8 (min-api 21)"
     local compiled=0 rel
     for rel in 1.8 11; do
@@ -587,8 +686,6 @@ build_android_apk() {
         || { note "android apk: d8 failed"; return 1; }
     [ -f "$work/dex/classes.dex" ] || { note "android apk: d8 produced no classes.dex"; return 1; }
 
-    # Add the dex and the native libraries (STORED, so extractNativeLibs=false
-    # works; zipalign -p below page-aligns them as Android requires).
     cp "$work/base.apk" "$work/unsigned.apk"
     (cd "$work/dex" && zip -qX "$abs/unsigned.apk" classes.dex) \
         || { note "android apk: could not add classes.dex"; return 1; }
@@ -635,9 +732,13 @@ build_android_apk() {
 # Run
 # ---------------------------------------------------------------------------
 
-pick_targets
+if [ "$CLEAN_FLAG" = 1 ]; then
+    clean_outputs
+fi
 
-FAILED=()
+pick_targets
+choose_android_flags
+
 SKIPPED=()
 
 for target in "${TARGETS[@]}"; do

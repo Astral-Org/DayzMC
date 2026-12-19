@@ -15,13 +15,32 @@
 #   Build/macos/bin/folamc
 #   Build/android/<abi>/libdayzmc_mobile_java.{a,so,rlib}
 #
-# Non-interactive use (the same picker, pre-answered):
+# Flag manager / flag chooser:
 #
-#   $env:FOLAMC_TARGETS = "0 1 3"; .\build.ps1   (DAYZMC_TARGETS still works)
+#   .\build.ps1 -Targets "0 1 3" -AndroidAbi "aarch64-linux-android" -LibOnly
+#   .\build.ps1 -ChooseFlags              # interactive menu for optional flags
+#   .\build.ps1 -Help
 #
-# Requirements: Rust (rustup). Nothing else — the Android target is pure
-# cargo. Windows hosts: build.bat runs this file for you; the Linux
-# AppImage is built through bash (WSL / Git Bash) when available.
+# Non-interactive use (env vars still work):
+#
+#   $env:FOLAMC_TARGETS = "0 1 3"; .\build.ps1
+#
+# Requirements: Rust (rustup). The Android target reuses a system NDK
+# (e.g. Arch's `yay -S android-ndk`, installed under /opt/android-ndk*)
+# or one under ANDROID_HOME/ndk, so the .so the APK embeds can be built
+# when an NDK clang is available. Windows hosts: build.bat runs this
+# file for you; the Linux AppImage is built through bash (WSL / Git
+# Bash) when available.
+
+param(
+    [string]$Targets,
+    [string]$AndroidAbi,
+    [switch]$LibOnly,
+    [switch]$NoAppImage,
+    [switch]$Clean,
+    [switch]$ChooseFlags,
+    [switch]$Help
+)
 
 $ErrorActionPreference = 'Stop'
 $Root = $PSScriptRoot
@@ -30,15 +49,44 @@ Set-Location $Root
 $BinName   = 'folamc'
 $CrateBin  = 'dayz-horizon-m3'
 $OsNames   = @('windows', 'linux', 'macos', 'android')
-# Android ABIs to build for (rust target triples). Override with
-# $env:FOLAMC_ANDROID_ABIS = "aarch64-linux-android armv7-linux-androideabi"
+
+function Show-Usage {
+    @'
+FolaMC build — flag manager
+
+Usage:
+  .\build.ps1 [-Targets "0 1 3"] [-AndroidAbi "abi..."] [-LibOnly]
+              [-NoAppImage] [-Clean] [-ChooseFlags] [-Help]
+
+Options:
+  -Targets "0 1 3"        Targets to build (0 Windows, 1 Linux, 2 MacOS, 3 Android)
+  -AndroidAbi "abi..."    Android rust target triples (space-separated)
+  -LibOnly                Android: build only the Rust library artifacts (no APK)
+  -NoAppImage             Linux: skip the AppImage step
+  -Clean                  Remove Build output directories before building
+  -ChooseFlags            Interactively choose optional flags (Android ABI, lib-only, …)
+  -Help                   Show this help
+
+Environment variables (still supported):
+  FOLAMC_TARGETS              Same as -Targets
+  FOLAMC_ANDROID_ABIS         Same as -AndroidAbi
+  FOLAMC_ANDROID_LIB_ONLY=1   Same as -LibOnly
+  FOLAMC_ANDROID_NDK          Existing NDK directory (optional; auto-detects /opt/android-ndk*)
+'@ | Write-Host
+}
+
+if ($Help) { Show-Usage; exit 0 }
+
+if ($Targets)    { $env:FOLAMC_TARGETS = $Targets }
+if ($AndroidAbi) { $env:FOLAMC_ANDROID_ABIS = $AndroidAbi }
+if ($LibOnly)    { $env:FOLAMC_ANDROID_LIB_ONLY = '1' }
+
 $AndroidAbis = if ($env:FOLAMC_ANDROID_ABIS) {
     $env:FOLAMC_ANDROID_ABIS -split '[,\s]+' | Where-Object { $_ }
 } else {
     @('aarch64-linux-android')
 }
 
-# rustup's default install location, when cargo is not on PATH.
 if (-not (Get-Command cargo -ErrorAction SilentlyContinue) -and
     (Test-Path (Join-Path $HOME '.cargo/bin/cargo'))) {
     $sep = [System.IO.Path]::PathSeparator
@@ -64,6 +112,20 @@ switch ($PSVersionTable.Platform) {
     }
     default {
         if ("$env:OS" -eq 'Windows_NT') { $HostOs = 'windows' }
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Clean
+# ---------------------------------------------------------------------------
+
+function Clean-Outputs {
+    Say '==> clean: removing previous build outputs (keeping caches)'
+    $dirs = @('Build/windows', 'Build/linux', 'Build/macos', 'Build/android',
+              'Build/.apk-work', 'Build/.appimage')
+    foreach ($d in $dirs) {
+        $p = Join-Path $Root $d
+        if (Test-Path $p) { Remove-Item -Recurse -Force $p }
     }
 }
 
@@ -112,6 +174,30 @@ function Pick-Targets {
     }
 
     $script:Targets = $targets
+}
+
+function Choose-AndroidFlags {
+    if (-not ($script:Targets -contains 'android')) { return }
+
+    if (-not $env:FOLAMC_ANDROID_ABIS -and
+        ($ChooseFlags -or [Environment]::UserInteractive)) {
+        Say ''
+        Say 'Android ABIs (space-separated rust triples, default: aarch64-linux-android)'
+        $abiAnswer = Read-Host '>'
+        if ($abiAnswer) {
+            $env:FOLAMC_ANDROID_ABIS = $abiAnswer
+            $script:AndroidAbis = $abiAnswer -split '[,\s]+' | Where-Object { $_ }
+        }
+    }
+
+    if ("$env:FOLAMC_ANDROID_LIB_ONLY" -ne '1' -and
+        ($ChooseFlags -or [Environment]::UserInteractive)) {
+        Say ''
+        $libAnswer = Read-Host 'Build only the Rust libraries for Android (no APK)? [y/N]'
+        if ($libAnswer -match '^[yY]') {
+            $env:FOLAMC_ANDROID_LIB_ONLY = '1'
+        }
+    }
 }
 
 # ---------------------------------------------------------------------------
@@ -171,6 +257,10 @@ function Build-Launcher([string]$Os) {
 # ---------------------------------------------------------------------------
 
 function Build-AppImage {
+    if ($NoAppImage) {
+        Note 'appimage: skipped (-NoAppImage)'
+        return $true
+    }
     $bash = Get-Command bash -ErrorAction SilentlyContinue
     if (-not $bash) {
         Note 'appimage: bash not found (use WSL / Git Bash) — skipped'
@@ -212,7 +302,6 @@ Categories=Game;
     Set-Content -Path (Join-Path $appdir 'AppRun') -Value $appRun
     & chmod +x (Join-Path $appdir 'AppRun')
 
-    # appimagetool: downloaded once, extracted so no FUSE is required.
     $cache = Join-Path $Root "Build/.cache/appimagetool-$arch"
     $tool = Join-Path $cache 'tool.AppImage'
     $extracted = Join-Path $cache 'squashfs-root/AppRun'
@@ -246,31 +335,10 @@ Categories=Game;
 }
 
 # ---------------------------------------------------------------------------
-# Android — the FolaMC launcher only, with nothing but cargo.
-#
-# The launcher's desktop UI (gpui) is desktop/web-only, so this target
-# builds the launcher's Android side: the dayzmc-mobile-java runtime
-# library (src/android/lib/mobile-java) for every requested ABI. The crate
-# is deliberately dependency-free, so plain `cargo build` cross-compiles
-# with NO Android SDK, NO JDK, NO aapt2/d8 — only `rustup target add`.
-# Artifacts: Build/android/<abi>/libdayzmc_mobile_java.{a,rlib} — Rust only.
-# When an Android NDK is present (ANDROID_HOME/ndk or FOLAMC_ANDROID_NDK),
-# the build ALSO produces libdayzmc_mobile_java.so via
-# `cargo rustc -- --crate-type cdylib` with the NDK clang — the shared
-# object an APK embeds under lib/<abi>/ (the Astral-ports APK flow).
-#
-# The failure users kept hitting was the silenced `rustup target add`
-# (no rustup on PATH, or a network hiccup): the build then ran anyway and
-# died with E0463 "can't find crate for std". The target install is now
-# VERIFIED before building, with the exact fix command printed when it
-# cannot run.
+# Android
 # ---------------------------------------------------------------------------
 
-# Make sure $abi (a rust target triple) is installed. Errors carry the exact
-# command the user can run by hand.
 function Ensure-AndroidTarget($abi) {
-    # Under $ErrorActionPreference = 'Stop', invoking a missing native
-    # command throws — so the PATH check comes before any rustup call.
     if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
         Note "android: rustup was not found on PATH — install Rust through rustup: https://rustup.rs"
         Note "android: (a cargo installed without rustup cannot cross-build)"
@@ -297,10 +365,31 @@ function Ensure-AndroidTarget($abi) {
     return $true
 }
 
-# Find an NDK clang for a triple: FOLAMC_ANDROID_NDK (the ndk dir) or the
-# first NDK under ANDROID_HOME. Returns the clang wrapper path, or ''.
+# A system NDK (Arch's `yay -S android-ndk`, AUR android-ndk-* etc.) —
+# the standard locations plus the env vars those packages expose.
+function Find-SystemNdk {
+    $candidates = New-Object 'System.Collections.Generic.List[string]'
+    if ($env:ANDROID_NDK_HOME) { $candidates.Add($env:ANDROID_NDK_HOME) }
+    if ($env:ANDROID_NDK_ROOT) { $candidates.Add($env:ANDROID_NDK_ROOT) }
+    $candidates.Add('/opt/android-ndk')
+    if (Test-Path '/opt') {
+        Get-ChildItem '/opt' -Directory -Filter 'android-ndk-*' -ErrorAction SilentlyContinue |
+            ForEach-Object { $candidates.Add($_.FullName) }
+    }
+    $candidates.Add('/usr/lib/android-ndk')
+    $candidates.Add('/usr/local/android-ndk')
+
+    foreach ($c in $candidates) {
+        if ($c -and (Test-Path (Join-Path $c 'toolchains/llvm/prebuilt'))) {
+            return $c
+        }
+    }
+    return ''
+}
+
 function Find-AndroidClang($triple) {
     $ndk = $env:FOLAMC_ANDROID_NDK
+    if (-not $ndk) { $ndk = Find-SystemNdk }
     if (-not $ndk -and $env:ANDROID_HOME -and (Test-Path (Join-Path $env:ANDROID_HOME 'ndk'))) {
         $first = Get-ChildItem (Join-Path $env:ANDROID_HOME 'ndk') -Directory |
             Select-Object -First 1
@@ -314,9 +403,10 @@ function Find-AndroidClang($triple) {
         Where-Object { Test-Path $_ } |
         Select-Object -First 1
     if (-not $bin) { return '' }
-    # <triple><api>-clang wrappers; the sort picks the highest API level.
+    # <triple><api>-clang wrappers; the sort picks the lowest API
+    # (minSdk 21), matching the sh side.
     $clang = Get-ChildItem $bin -Filter "$triple-*-clang" -File -ErrorAction SilentlyContinue |
-        Sort-Object Name | Select-Object -Last 1
+        Sort-Object Name | Select-Object -First 1
     if ($clang) { return $clang.FullName }
     return ''
 }
@@ -353,9 +443,6 @@ function Build-Android {
             Say "    -> Build/android/$abi/$($artifact.Name)"
         }
 
-        # Optional shared object: needs an NDK clang (bionic link). The
-        # APK flow (Astral-ports) always has one; without it the .a/.rlib
-        # artifacts above still ship and the Rust-only promise holds.
         $clang = Find-AndroidClang $abi
         if ($clang) {
             Say "==> android: cargo rustc --target $abi --release --crate-type cdylib (.so via NDK clang)"
@@ -376,12 +463,9 @@ function Build-Android {
                 Note "android: the .so build failed for $abi (the .a/.rlib artifacts are still copied)"
             }
         } else {
-            Note "android: no Android NDK found — built .a/.rlib only (the .so the APK embeds needs an NDK clang; Astral-ports' flow has one)"
+            Note "android: no Android NDK found — built .a/.rlib only (install one, e.g. 'yay -S android-ndk', to also get the .so)"
         }
     }
-    # The launcher UI itself cannot be an APK (gpui-kit ships desktop/web
-    # backends only) — the Android launcher app is assembled by the
-    # Astral-ports project, which links these libraries into it.
     Note "android: the launcher APK is assembled by github.com/Fola-Org/Astral-ports"
     return $true
 }
@@ -390,7 +474,10 @@ function Build-Android {
 # Run
 # ---------------------------------------------------------------------------
 
+if ($Clean) { Clean-Outputs }
+
 Pick-Targets
+Choose-AndroidFlags
 
 $Failed = New-Object 'System.Collections.Generic.List[string]'
 
