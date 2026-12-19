@@ -32,7 +32,8 @@ public final class FolaApp {
     }
 
     /** worker job → UI deliverer (a named class: method generics cannot be
-     * captured by anonymous classes at the javac 8 level the APK targets). */
+     * captured by anonymous classes at the javac 8 level the APK targets).
+     * A null callback is legal — “fire and forget” — and is skipped. */
     private static final class CallJob<T> implements Runnable {
         private final Handler handler;
         private final LauncherCall<T> op;
@@ -50,13 +51,17 @@ public final class FolaApp {
             try {
                 result = op.run();
             } catch (Throwable t) {
+                // UnsatisfiedLinkError, JSON errors, panics from the native
+                // side — nothing may take the app down from a launcher call.
                 Log.e(TAG, "launcher call failed", t);
             }
             final T safe = result;
             handler.post(new Runnable() {
                 @Override
                 public void run() {
-                    onUi.onUi(safe);
+                    if (onUi != null) {
+                        onUi.onUi(safe);
+                    }
                 }
             });
         }
@@ -67,7 +72,9 @@ public final class FolaApp {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService workers = Executors.newFixedThreadPool(2);
 
-    private String version = "0.1.0";
+    /** Keep in sync with DEFAULT_VERSION in src/version.rs (the source
+     * the JNI versionInfo() answer and the APK versionName come from). */
+    private String version = "0.1.0_1a";
     private FolaTheme.Spec theme = FolaTheme.dark();
     private JSONObject settings = new JSONObject();
     private JSONObject accounts = new JSONObject();
@@ -114,7 +121,7 @@ public final class FolaApp {
             public String run() throws Exception {
                 String raw = Launcher.versionInfo();
                 JSONObject parsed = new JSONObject(raw);
-                return parsed.optString("launcher", "0.1.0");
+                return parsed.optString("launcher", "0.1.0_1a");
             }
         }, new Ui<String>() {
             @Override
@@ -166,7 +173,9 @@ public final class FolaApp {
                 if (Boolean.TRUE.equals(ok)) {
                     applyThemeFromSettings();
                 }
-                onDone.onUi(ok);
+                if (onDone != null) {
+                    onDone.onUi(ok);
+                }
             }
         });
     }

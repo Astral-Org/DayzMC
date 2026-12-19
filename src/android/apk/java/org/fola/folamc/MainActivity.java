@@ -50,11 +50,15 @@ public final class MainActivity extends Activity {
                     // Engine/Launcher natives missing: the UI shows a
                     // "library not loaded" card instead of crashing.
                 }
+                // Queue the loads only after init has pinned the data dir —
+                // settings/accounts read the wrong home otherwise. These
+                // still run on the shared worker pool (never the UI thread)
+                // and deliver their results through FolaApp's callbacks.
+                app.loadSettings(null);
+                app.loadAccounts(null);
+                app.loadVersionInfo();
             }
         });
-        app.loadSettings(null);
-        app.loadAccounts(null);
-        app.loadVersionInfo();
 
         profile = DeviceProfile.of(getResources());
 
