@@ -743,6 +743,16 @@ build_android_apk() {
              "$work/res/values" "$work/res/mipmap-xhdpi" "$work/res/mipmap-xxxhdpi"
 
     cp "$apk_src"/res/values/*.xml "$work/res/values/"
+    # The launcher UI tree ships vector icons (res/drawable) and the nine
+    # preset skins (res/raw) — both aapt2 handles directly.
+    if [ -d "$apk_src/res/drawable" ]; then
+        mkdir -p "$work/res/drawable"
+        cp "$apk_src"/res/drawable/*.xml "$work/res/drawable/"
+    fi
+    if [ -d "$apk_src/res/raw" ]; then
+        mkdir -p "$work/res/raw"
+        cp "$apk_src"/res/raw/* "$work/res/raw/"
+    fi
     cp "$ROOT/src/lib/assets/96/Try2hardx/launcher.png"  "$work/res/mipmap-xhdpi/launcher.png"
     cp "$ROOT/src/lib/assets/256/Try2hardx/launcher.png" "$work/res/mipmap-xxxhdpi/launcher.png"
 
@@ -757,7 +767,11 @@ build_android_apk() {
         || { note "android apk: aapt2 link failed"; return 1; }
 
     say "==> android apk: javac (release 8, -g:none; fallbacks if needed)"
-    local -a javasrcs=("$apk_src"/java/org/fola/folamc/*.java "$work"/gen/org/fola/folamc/R.java)
+    # The launcher UI lives in subpackages (ui/, ui/dialogs/, ui/settings/)
+    # — pick up every Java source under the apk tree, not just the root.
+    local -a javasrcs=()
+    mapfile -t javasrcs < <(find "$apk_src/java" -name '*.java' | sort)
+    javasrcs+=("$work"/gen/org/fola/folamc/R.java)
     local compiled=0
     if javac -source 8 -target 8 -bootclasspath "$pj" -g:none -nowarn \
         -d "$work/classes" "${javasrcs[@]}"; then compiled=1; fi

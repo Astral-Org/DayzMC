@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  FolaMC Android shell — the installer identity of the launcher's mobile
+  FolaMC Android launcher — the installer identity of the launcher's mobile
   side. `package` below is the installer location on the device
   (org.fola.folamc); versionCode and versionName are stamped in by
   build.sh (aapt2 link with the version-code and version-name flags).
@@ -8,7 +8,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.fola.folamc">
 
-    <!-- P1+ downloads runtime bundles and version metadata. -->
+    <!-- The launcher talks to Microsoft, Ely.By, Mojang, Modrinth and
+         CurseForge from the native side. -->
     <uses-permission android:name="android.permission.INTERNET" />
 
     <application

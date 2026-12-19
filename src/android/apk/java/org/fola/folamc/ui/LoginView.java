@@ -1,0 +1,378 @@
+package org.fola.folamc.ui;
+
+import android.app.Activity;
+import android.graphics.Color;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import org.fola.folamc.Launcher;
+import org.json.JSONObject;
+
+/**
+ * The Login screen — the Android voice of the desktop's login card: the
+ * Microsoft-purple identity (four-square logo, #5B5FC7 CTA), the two-page
+ * card (Welcome -> device-code), and the premium-gated offline entry.
+ *
+ * The device-code flow runs over the Launcher JNI bridge: start a code on
+ * a worker, show it in the purple card, poll once per interval on the UI
+ * clock. Sign-in state (session.json + Users/) is saved by the same Rust
+ * code the desktop uses.
+ */
+public final class LoginView extends ScrollView {
+
+    /** Host callbacks. */
+    public interface Listener {
+        void onSignInFinished();
+        void onNotNow();
+    }
+
+    private final Activity activity;
+    private final Listener listener;
+    private final FolaTheme.Spec theme;
+    private final Handler main = new Handler(Looper.getMainLooper());
+
+    private LinearLayout card;
+    private LinearLayout welcomePage;
+    private LinearLayout msPage;
+    private Button continueAs;
+    private TextView msCode;
+    private TextView msStatus;
+
+    // Device-flow state.
+    private String deviceCode;
+    private int pollIntervalSec = 5;
+    private boolean polling;
+    private final Runnable pollTick = new Runnable() {
+        @Override
+        public void run() {
+            pollOnce();
+        }
+    };
+
+    public LoginView(Activity activity, Listener listener) {
+        super(activity);
+        this.activity = activity;
+        this.listener = listener;
+        this.theme = FolaApp.get().theme();
+
+        setFillViewport(true);
+        setBackgroundColor(theme.background);
+        setLayoutParams(new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        FrameLayout wrapper = new FrameLayout(activity);
+        wrapper.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        card = Ui.column(activity, theme.surface);
+        card.setBackground(Ui.rounded(activity, theme.surface, 24));
+        int pad = Ui.dp(activity, 24);
+        card.setPadding(pad, pad, pad, pad);
+
+        FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(
+                activity.getResources() == null ? ViewGroup.LayoutParams.MATCH_PARENT
+                        : Ui.dp(activity, Math.min(560,
+                                DeviceProfile.of(activity.getResources()).loginCardWidthDp())),
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        cardLp.gravity = Gravity.CENTER;
+        wrapper.addView(card, cardLp);
+
+        buildWelcomePage();
+        buildMsPage();
+        card.addView(welcomePage);
+        msPage.setVisibility(View.GONE);
+        card.addView(msPage);
+
+        addView(wrapper, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        refreshIdentity();
+    }
+
+    // ----------------------------------------------------------------
+    // Page A — Welcome
+
+    private void buildWelcomePage() {
+        welcomePage = Ui.column(activity, 0);
+
+        LinearLayout logo = new LinearLayout(activity);
+        logo.setOrientation(LinearLayout.HORIZONTAL);
+        int[] squares = {0xFFF25022, 0xFF7FBA00, 0xFF00A4EF, 0xFFFFB900};
+        for (int color : squares) {
+            android.graphics.drawable.GradientDrawable sq =
+                    Ui.rounded(activity, color, 2);
+            android.view.View cell = new android.view.View(activity);
+            cell.setBackground(sq);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    Ui.dp(activity, 14), Ui.dp(activity, 14));
+            int m = Ui.dp(activity, 1);
+            lp.setMargins(m, m, m, m);
+            logo.addView(cell, lp);
+        }
+        LinearLayout.LayoutParams logoLp = Ui.linear(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        Ui.margins(logoLp, activity, 0, 8, 0, 24);
+        welcomePage.addView(logo, logoLp);
+
+        TextView title = Ui.text(activity, "Welcome to FolaMC", 28, theme.onBackground, true);
+        welcomePage.addView(title);
+
+        TextView body = Ui.text(activity,
+                "Sign in with your Microsoft account to play Minecraft: Java Edition.",
+                15, theme.onSurfaceVariant, false);
+        LinearLayout.LayoutParams bodyLp = Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        Ui.margins(bodyLp, activity, 0, 6, 0, 24);
+        body.setLineSpacing(Ui.dp(activity, 2), 1f);
+        welcomePage.addView(body, bodyLp);
+
+        Button signIn = new Button(activity);
+        signIn.setText("Sign in with Microsoft");
+        signIn.setAllCaps(false);
+        signIn.setTextColor(Color.WHITE);
+        signIn.setBackground(Ui.ripple(activity, FolaTheme.MS_PURPLE_CTA, Ui.R_ROW));
+        signIn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showMsPage();
+            }
+        });
+        LinearLayout.LayoutParams signInLp = Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        Ui.margins(signInLp, activity, 0, 0, 0, 8);
+        welcomePage.addView(signIn, signInLp);
+
+        // Continue-as appears when a session already exists (data from the
+        // shared account store; the same gating the desktop applies).
+        continueAs = new Button(activity);
+        continueAs.setText("Continue");
+        continueAs.setAllCaps(false);
+        continueAs.setTextColor(theme.onBackground);
+        continueAs.setBackground(Ui.ripple(activity, theme.surfaceHighest, Ui.R_ROW));
+        continueAs.setVisibility(View.GONE);
+        continueAs.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                listener.onSignInFinished();
+            }
+        });
+        welcomePage.addView(continueAs, Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        Button notNow = new Button(activity);
+        notNow.setText("Not now");
+        notNow.setAllCaps(false);
+        notNow.setTextColor(theme.primary);
+        notNow.setBackground(Ui.circleRipple(activity, Color.TRANSPARENT));
+        notNow.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                listener.onNotNow();
+            }
+        });
+        welcomePage.addView(notNow, Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+    }
+
+    private void refreshIdentity() {
+        FolaApp app = FolaApp.get();
+        app.loadAccounts(new FolaApp.Ui<Boolean>() {
+            @Override
+            public void onUi(Boolean ok) {
+                JSONObject accounts = FolaApp.get().accounts();
+                String username = accounts.optString("username", "");
+                Button target = continueAs;
+                if (target == null || username == null || username.isEmpty()) {
+                    return;
+                }
+                target.setText("Continue as " + username);
+                target.setVisibility(View.VISIBLE);
+            }
+        });
+    }
+
+    // ----------------------------------------------------------------
+    // Page B — the Microsoft device code
+
+    private void buildMsPage() {
+        msPage = Ui.column(activity, 0);
+
+        TextView title = Ui.text(activity, "Sign in with Microsoft", 22, theme.onBackground, true);
+        msPage.addView(title);
+
+        TextView intro = Ui.text(activity,
+                "Enter the code on another device to sign in. This uses the same "
+                        + "device sign-in flow as the desktop launcher.",
+                14, theme.onSurfaceVariant, false);
+        LinearLayout.LayoutParams introLp = Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        Ui.margins(introLp, activity, 0, 6, 0, 16);
+        intro.setLineSpacing(Ui.dp(activity, 2), 1f);
+        msPage.addView(intro, introLp);
+
+        // The purple code card (desktop: rgba(5B5FC7, 0.16) on white —
+        // here the dark-mode tint of the same family).
+        LinearLayout codeCard = Ui.column(activity, 0);
+        codeCard.setBackground(Ui.rounded(activity, 0x295B5FC7, 16));
+        int cpad = Ui.dp(activity, 16);
+        codeCard.setPadding(cpad, cpad, cpad, cpad);
+
+        TextView cardLabel = Ui.text(activity,
+                "Open microsoft.com/link and enter this code:",
+                13, theme.onSurfaceVariant, false);
+        codeCard.addView(cardLabel);
+
+        msCode = Ui.text(activity, "—", 24, FolaTheme.MS_PURPLE_LIGHT, true);
+        msCode.setGravity(Gravity.CENTER_HORIZONTAL);
+        msCode.setLetterSpacing(0.12f);
+        LinearLayout.LayoutParams codeLp = Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        Ui.margins(codeLp, activity, 0, 6, 0, 6);
+        codeCard.addView(msCode, codeLp);
+
+        msStatus = Ui.text(activity,
+                "Press \u201CStart sign-in\u201D to get a code.", 13, theme.onSurfaceFaint, false);
+        msStatus.setGravity(Gravity.CENTER_HORIZONTAL);
+        codeCard.addView(msStatus);
+
+        msPage.addView(codeCard, Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        Button start = new Button(activity);
+        start.setText("Start sign-in");
+        start.setAllCaps(false);
+        start.setTextColor(Color.WHITE);
+        start.setBackground(Ui.ripple(activity, FolaTheme.MS_PURPLE_CTA, Ui.R_ROW));
+        LinearLayout.LayoutParams startLp = Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        Ui.margins(startLp, activity, 0, 16, 0, 8);
+        msPage.addView(start, startLp);
+        start.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startDeviceSignIn();
+            }
+        });
+
+        Button back = new Button(activity);
+        back.setText("Back");
+        back.setAllCaps(false);
+        back.setTextColor(theme.primary);
+        back.setBackground(Ui.circleRipple(activity, Color.TRANSPARENT));
+        back.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                stopPolling();
+                welcomePage.setVisibility(View.VISIBLE);
+                msPage.setVisibility(View.GONE);
+            }
+        });
+        msPage.addView(back, Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    private void showMsPage() {
+        welcomePage.setVisibility(View.GONE);
+        msPage.setVisibility(View.VISIBLE);
+    }
+
+    private void startDeviceSignIn() {
+        final TextView status = msStatus;
+        final TextView codeView = msCode;
+        status.setText("Requesting a code\u2026");
+        FolaApp.get().call(new FolaApp.LauncherCall<String>() {
+            @Override
+            public String run() {
+                return Launcher.authStartDeviceCode();
+            }
+        }, new FolaApp.Ui<String>() {
+            @Override
+            public void onUi(String raw) {
+                if (raw == null) {
+                    status.setText("Could not reach Microsoft — try again.");
+                    return;
+                }
+                try {
+                    JSONObject res = new JSONObject(raw);
+                    if (res.has("error")) {
+                        status.setText(res.optString("error"));
+                        return;
+                    }
+                    String userCode = res.optString("user_code", "");
+                    deviceCode = userCode;
+                    pollIntervalSec = Math.max(3, res.optInt("interval", 5));
+                    msCode.setText(userCode);
+                    status.setText("Waiting for you to finish\u2026");
+                    startPolling();
+                } catch (Exception e) {
+                    status.setText("Bad response from the sign-in service.");
+                }
+            }
+        });
+    }
+
+    private void startPolling() {
+        stopPolling();
+        polling = true;
+        main.postDelayed(pollTick, pollIntervalSec * 1000L);
+    }
+
+    private void stopPolling() {
+        polling = false;
+        main.removeCallbacks(pollTick);
+    }
+
+    private void pollOnce() {
+        if (!polling) {
+            return;
+        }
+        final String code = deviceCode;
+        if (code == null || code.isEmpty()) {
+            return;
+        }
+        FolaApp.get().call(new FolaApp.LauncherCall<String>() {
+            @Override
+            public String run() {
+                return Launcher.authPollDeviceCode(code);
+            }
+        }, new FolaApp.Ui<String>() {
+            @Override
+            public void onUi(String raw) {
+                if (!polling || raw == null) {
+                    return;
+                }
+                try {
+                    JSONObject res = new JSONObject(raw);
+                    String state = res.optString("state", "error");
+                    if ("pending".equals(state)) {
+                        main.postDelayed(pollTick, pollIntervalSec * 1000L);
+                    } else if ("signed_in".equals(state)) {
+                        stopPolling();
+                        FolaApp.get().loadAccounts(null);
+                        listener.onSignInFinished();
+                    } else {
+                        stopPolling();
+                        msStatus.setText(res.optString("message", "Sign-in failed."));
+                    }
+                } catch (Exception e) {
+                    stopPolling();
+                }
+            }
+        });
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        stopPolling();
+        super.onDetachedFromWindow();
+    }
+}

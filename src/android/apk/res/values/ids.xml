@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- View tags (setTag(int, Object) needs a resource id). -->
+    <item type="id" name="tag_account_name" />
+    <item type="id" name="tag_account_dot" />
+    <item type="id" name="tag_account_status" />
+    <item type="id" name="tag_nav_index" />
+    <item type="id" name="tag_nav_icon" />
+    <item type="id" name="tag_nav_label" />
+    <item type="id" name="tag_symbol_grid" />
+</resources>

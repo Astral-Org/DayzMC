@@ -1,0 +1,174 @@
+package org.fola.folamc.ui;
+
+import android.app.Activity;
+import android.content.Context;
+import android.graphics.Color;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import org.fola.folamc.Launcher;
+import org.json.JSONObject;
+
+/**
+ * The engine mode select — the Rust vs Java split cards, in the desktop's
+ * exact colors: Rust the deep red-brown card, Java the indigo one. On
+ * phones the cards stack (side by side on tablets), and choosing Java
+ * persists engine=java through the shared settings code, exactly like
+ * ModeSelectView on the desktop, then enters the launcher shell.
+ */
+public final class ModeSelectView extends ScrollView {
+
+    public interface Listener {
+        void onEngineChosen();
+    }
+
+    private final Activity activity;
+    private final DeviceProfile profile;
+    private final Listener listener;
+
+    public ModeSelectView(Activity activity, DeviceProfile profile, Listener listener) {
+        super(activity);
+        this.activity = activity;
+        this.profile = profile;
+        this.listener = listener;
+
+        setFillViewport(true);
+        setBackgroundColor(Color.parseColor("#09090C"));
+
+        LinearLayout content = Ui.column(activity, 0);
+        int hpad = Ui.dp(activity, profile.isTwoPane() ? 48 : 24);
+        content.setPadding(hpad, Ui.dp(activity, 32), hpad, Ui.dp(activity, 32));
+
+        TextView title = Ui.text(activity, "Choose your engine", 28, 0xFFE6E0E9, true);
+        content.addView(title);
+        TextView subtitle = Ui.text(activity,
+                "FolaMC launches Minecraft: Java Edition — and is Rust-engine ready.",
+                14, 0xFFCAC4D0, false);
+        LinearLayout.LayoutParams subLp = Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        Ui.margins(subLp, activity, 0, 4, 0, 24);
+        subtitle.setLineSpacing(Ui.dp(activity, 2), 1f);
+        content.addView(subtitle, subLp);
+
+        LinearLayout cards = new LinearLayout(activity);
+        cards.setOrientation(profile.isTwoPane()
+                ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        content.addView(cards, Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        cards.addView(engineCard(false), cardLp());
+        if (profile.isTwoPane()) {
+            android.view.View spacer = new android.view.View(activity);
+            cards.addView(spacer, new LinearLayout.LayoutParams(
+                    Ui.dp(activity, 20), 0, 0f));
+        } else {
+            android.view.View spacer = new android.view.View(activity);
+            cards.addView(spacer, new LinearLayout.LayoutParams(
+                    0, Ui.dp(activity, 20), 1f));
+        }
+        cards.addView(engineCard(true), cardLp());
+
+        addView(content, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private LinearLayout.LayoutParams cardLp() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        Ui.margins(lp, activity, 0, 0, 0, 8);
+        return lp;
+    }
+
+    /** One engine card: {@code java} selects the Java launcher shell. */
+    private LinearLayout engineCard(final boolean java) {
+        int cardBg = java ? 0xFF14192A : 0xFF241311;
+        int hero = java ? 0xFF28418F : 0xFF7A261E;
+        int logoBg = java ? 0xFFB4C5FF : 0xFFFFB4A8;
+        int titleColor = java ? 0xFFDEE1F9 : 0xFFF5DDDA;
+        int bodyColor = java ? 0xFFC2C6DC : 0xFFDCC1BD;
+        int buttonBg = java ? 0xFFB4C5FF : 0xFFFFB4A8;
+        int buttonInk = java ? 0xFF002A78 : 0xFF690005;
+
+        LinearLayout card = Ui.column(activity, 0);
+        card.setBackground(Ui.rounded(activity, cardBg, 32));
+        int pad = Ui.dp(activity, 20);
+        card.setPadding(pad, pad, pad, pad);
+
+        // The hero tile with the engine logo.
+        FrameLayout heroTile = new FrameLayout(activity);
+        heroTile.setBackground(Ui.rounded(activity, hero, 20));
+        int heroSize = Ui.dp(activity, 64);
+        TextView logo = Ui.text(activity, java ? "J" : "R", 28, buttonInk, true);
+        logo.setGravity(Gravity.CENTER);
+        heroTile.addView(logo, new FrameLayout.LayoutParams(
+                heroSize, heroSize, Gravity.CENTER));
+        card.addView(heroTile, new LinearLayout.LayoutParams(heroSize, heroSize));
+
+        TextView name = Ui.text(activity,
+                java ? "Minecraft: Java Edition" : "Rust engine",
+                20, titleColor, true);
+        LinearLayout.LayoutParams nameLp = Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        Ui.margins(nameLp, activity, 0, 16, 0, 4);
+        card.addView(name, nameLp);
+
+        TextView body = Ui.text(activity, java
+                ? "The full FolaMC launcher: instances, Modrinth discovery, skins "
+                        + "and accounts for Minecraft: Java Edition, powered by the "
+                        + "mobile Java engine."
+                : "The Rust engine runs the game natively on device. The engine "
+                        + "itself ships as a separate build \u2014 the launcher stores "
+                        + "your choice and its options.",
+                14, bodyColor, false);
+        body.setLineSpacing(Ui.dp(activity, 2), 1f);
+        card.addView(body, Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        Button choose = new Button(activity);
+        choose.setText(java ? "Use the Java launcher" : "Select the Rust engine");
+        choose.setAllCaps(false);
+        choose.setTextColor(buttonInk);
+        choose.setBackground(Ui.ripple(activity, buttonBg, 24));
+        LinearLayout.LayoutParams chooseLp = Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        Ui.margins(chooseLp, activity, 0, 16, 0, 0);
+        card.addView(choose, chooseLp);
+        choose.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                pick(java ? "java" : "rust", java);
+            }
+        });
+
+        return card;
+    }
+
+    /** Persist the engine choice through the shared settings code. */
+    private void pick(final String engine, final boolean enterShell) {
+        FolaApp app = FolaApp.get();
+        try {
+            JSONObject settings = app.settings();
+            settings.putOpt("engine", engine);
+        } catch (Exception ignored) {
+            // settings stays as loaded
+        }
+        app.saveSettings(new FolaApp.Ui<Boolean>() {
+            @Override
+            public void onUi(Boolean ok) {
+                if (enterShell) {
+                    listener.onEngineChosen();
+                }
+            }
+        });
+    }
+
+    static String engineName(Context c, String engine) {
+        return "rust".equals(engine) ? "Rust" : "Java";
+    }
+}

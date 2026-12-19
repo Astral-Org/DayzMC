@@ -1,124 +1,159 @@
 package org.fola.folamc;
 
 import android.app.Activity;
+import android.content.res.Configuration;
 import android.graphics.Color;
-import android.graphics.Typeface;
 import android.os.Bundle;
-import android.util.TypedValue;
-import android.view.Gravity;
-import android.view.View;
-import android.widget.Button;
-import android.widget.LinearLayout;
-import android.widget.ScrollView;
-import android.widget.TextView;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+
+import org.fola.folamc.ui.DeviceProfile;
+import org.fola.folamc.ui.FolaApp;
+import org.fola.folamc.ui.LoginView;
+import org.fola.folamc.ui.MainView;
+import org.fola.folamc.ui.ModeSelectView;
+import org.fola.folamc.ui.SplashView;
 
 /**
- * The FolaMC Android shell (P0).
+ * The FolaMC Android launcher — the RootView equivalent of the desktop
+ * app. One activity hosts the whole screen machine (Splash -> Login ->
+ * ModeSelect -> Main, with the fullscreen Settings and the dialogs layered
+ * on top), and the Android back button replays the desktop Escape routes.
  *
- * The desktop launcher's UI stack is desktop/web-only, so this activity is
- * deliberately the smallest honest app: it loads the native engine
- * library, asks it for its version and its probe report, and lays the
- * result out on a dark Material surface. When the engine grows its JNI
- * surface in P1/P2 (runtime download, JVM start, renderer pick), this is
- * the shell that grows around it.
- *
- * Everything is built programmatically — no AndroidX, no layout XML, so
- * the APK needs nothing but the platform jar to compile.
+ * The launcher logic itself is not here: every piece of state (settings,
+ * accounts, instances, catalog) is served from the shared launcher-core
+ * crate through the Launcher JNI bridge, on worker threads.
  */
 public final class MainActivity extends Activity {
 
-    private static final int SP = TypedValue.COMPLEX_UNIT_SP;
+    private FrameLayout root;
+    private DeviceProfile profile;
 
-    private TextView probeView;
+    private SplashView splash;
+    private LoginView login;
+    private ModeSelectView modeSelect;
+    private MainView main;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setGravity(Gravity.TOP);
-        int pad = dp(20);
-        root.setPadding(pad, dp(36), pad, pad);
-        root.setBackgroundColor(color(R.color.background));
-
-        TextView title = new TextView(this);
-        title.setText(R.string.engine_title);
-        title.setTextSize(SP, 22);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setTextColor(color(R.color.on_background));
-        root.addView(title, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT));
-
-        TextView subtitle = new TextView(this);
-        subtitle.setText(R.string.install_hint);
-        subtitle.setTextSize(SP, 12);
-        subtitle.setTextColor(color(R.color.on_background_muted));
-        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        subLp.topMargin = dp(4);
-        root.addView(subtitle, subLp);
-
-        Button probeButton = new Button(this);
-        probeButton.setText(R.string.probe_button);
-        probeButton.setAllCaps(false);
-        probeButton.setTextColor(Color.WHITE);
-        probeButton.setBackgroundResource(R.color.accent);
-        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        btnLp.topMargin = dp(16);
-        root.addView(probeButton, btnLp);
-
-        probeView = new TextView(this);
-        probeView.setTypeface(Typeface.MONOSPACE);
-        probeView.setTextSize(SP, 12);
-        probeView.setTextColor(color(R.color.on_background));
-        probeView.setText(R.string.engine_loading);
-        ScrollView probeScroll = new ScrollView(this);
-        probeScroll.setBackgroundColor(color(R.color.surface));
-        LinearLayout.LayoutParams probeLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.MATCH_PARENT);
-        probeLp.topMargin = dp(16);
-        probeScroll.addView(probeView);
-        probeScroll.setPadding(dp(14), dp(14), dp(14), dp(14));
-        root.addView(probeScroll, probeLp);
-
-        setContentView(root);
-
-        probeButton.setOnClickListener(new View.OnClickListener() {
+        FolaApp app = FolaApp.get();
+        app.worker(new Runnable() {
             @Override
-            public void onClick(View v) {
-                runProbe();
+            public void run() {
+                try {
+                    // Pin the launcher data folder (dayz-mc) to the app's
+                    // private storage before anything touches it.
+                    Launcher.init(getFilesDir().getAbsolutePath());
+                } catch (Throwable ignored) {
+                    // Engine/Launcher natives missing: the UI shows a
+                    // "library not loaded" card instead of crashing.
+                }
             }
         });
+        app.loadSettings(null);
+        app.loadAccounts(null);
+        app.loadVersionInfo();
 
-        // First probe on entry — the screen shows the live engine state.
-        runProbe();
+        profile = DeviceProfile.of(getResources());
+
+        root = new FrameLayout(this);
+        root.setBackgroundColor(app.theme().background);
+        root.setLayoutParams(new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        setContentView(root);
+
+        // The desktop starts on Login under the splash; the splash then
+        // falls away. Do the same: build Login first, cover it.
+        showLogin();
+        splash = new SplashView(this, new SplashView.Listener() {
+            @Override
+            public void onSplashFinished() {
+                splash = null;
+            }
+        });
+        root.addView(splash, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
-    /** Query the native engine and render its report (or the failure). */
-    private void runProbe() {
-        try {
-            String version = Engine.nativeVersion();
-            String probe = Engine.nativeProbe();
-            probeView.setText(version + "\n\n" + probe);
-        } catch (UnsatisfiedLinkError e) {
-            probeView.setText(getString(R.string.engine_missing) + "\n\n" + e.getMessage());
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        profile = DeviceProfile.of(getResources());
+        if (main != null) {
+            main.applyProfile(profile);
         }
     }
 
-    private int dp(int d) {
-        return (int) TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_DIP, d,
-                getResources().getDisplayMetrics());
+    @Override
+    public void onBackPressed() {
+        if (main != null && main.onBack()) {
+            return;
+        }
+        if (modeSelect != null && main == null) {
+            // From mode select the desktop goes back to Login.
+            showLogin();
+            return;
+        }
+        if (splash != null) {
+            return;
+        }
+        super.onBackPressed();
     }
 
-    private int color(int id) {
-        // minSdk 21: the two-arg getColor(id, theme) is API 23+.
-        return getResources().getColor(id);
+    // ----------------------------------------------------------------
+    // Screens
+
+    private void clearScreens() {
+        root.removeAllViews();
+        login = null;
+        modeSelect = null;
+        main = null;
+    }
+
+    /** Enter the Login screen (also the Logout destination). */
+    public void showLogin() {
+        clearScreens();
+        root.setBackgroundColor(FolaApp.get().theme().background);
+        login = new LoginView(this, new LoginView.Listener() {
+            @Override
+            public void onSignInFinished() {
+                showModeSelect();
+            }
+
+            @Override
+            public void onNotNow() {
+                showModeSelect();
+            }
+        });
+        root.addView(login, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    /** Enter the engine mode select (Java vs Rust cards). */
+    public void showModeSelect() {
+        clearScreens();
+        root.setBackgroundColor(Color.parseColor("#09090C"));
+        modeSelect = new ModeSelectView(this, profile, new ModeSelectView.Listener() {
+            @Override
+            public void onEngineChosen() {
+                showMain();
+            }
+        });
+        root.addView(modeSelect, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    /** Enter the launcher shell (topbar + adaptive nav + tabs). */
+    public void showMain() {
+        clearScreens();
+        main = new MainView(this, profile);
+        root.addView(main, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    public DeviceProfile profile() {
+        return profile;
     }
 }

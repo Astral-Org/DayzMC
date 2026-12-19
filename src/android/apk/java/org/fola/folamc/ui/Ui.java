@@ -1,0 +1,271 @@
+package org.fola.folamc.ui;
+
+import android.content.Context;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+/**
+ * The UI toolkit: dp/sp conversion, Material surfaces (pill / card / row /
+ * field backgrounds with ripples), the type scale, icon tinting, and
+ * layout shorthand. Everything is programmatic — the app stays
+ * framework-only (no AndroidX, no layout XML), the constraint the P0
+ * shell set.
+ */
+public final class Ui {
+
+    private Ui() {
+    }
+
+    // ---------------------------------------------------------------- units
+
+    public static int dp(Context c, int d) {
+        return (int) TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, d,
+                c.getResources().getDisplayMetrics());
+    }
+
+    public static float sp(Context c, int s) {
+        return TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_SP, s,
+                c.getResources().getDisplayMetrics());
+    }
+
+    // ------------------------------------------------- spacing + radii scale
+    // src/lib/gui/tokens.rs: SP_1..SP_6 = 4, 8, 12, 16, 18, 24 rem;
+    // R_CHIP = 8, R_ROW = 14, R_CARD = 20.
+
+    public static final int[] SPACING = {4, 8, 12, 16, 18, 24};
+
+    public static final int R_CHIP = 8;
+    public static final int R_ROW = 14;
+    public static final int R_CARD = 20;
+
+    // ------------------------------------------------------------ drawables
+
+    /** A rounded solid (no ripple) — static surfaces. */
+    public static GradientDrawable rounded(Context c, int color, int radiusDp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(color);
+        d.setCornerRadius(dp(c, radiusDp));
+        return d;
+    }
+
+    /** Ripple on a rounded solid — every touch target. */
+    public static RippleDrawable ripple(Context c, int baseColor, int radiusDp) {
+        GradientDrawable content = new GradientDrawable();
+        content.setColor(baseColor);
+        content.setCornerRadius(dp(c, radiusDp));
+        GradientDrawable mask = new GradientDrawable();
+        mask.setColor(Color.WHITE);
+        mask.setCornerRadius(dp(c, radiusDp));
+        return new RippleDrawable(
+                ColorStateList.valueOf(0x33FFFFFF), content, mask);
+    }
+
+    /** Ripple on a stroked field — the outlined TextField look. */
+    public static RippleDrawable outlinedField(
+            Context c, int fill, int stroke, int radiusDp) {
+        GradientDrawable content = new GradientDrawable();
+        content.setColor(fill);
+        content.setCornerRadius(dp(c, radiusDp));
+        content.setStroke(dp(c, 1), stroke);
+        GradientDrawable mask = new GradientDrawable();
+        mask.setColor(Color.WHITE);
+        mask.setCornerRadius(dp(c, radiusDp));
+        return new RippleDrawable(
+                ColorStateList.valueOf(0x22FFFFFF), content, mask);
+    }
+
+    /** A circular ripple — icon buttons, avatars. */
+    public static RippleDrawable circleRipple(Context c, int baseColor) {
+        GradientDrawable content = new GradientDrawable();
+        content.setShape(GradientDrawable.OVAL);
+        content.setColor(baseColor);
+        GradientDrawable mask = new GradientDrawable();
+        mask.setShape(GradientDrawable.OVAL);
+        mask.setColor(Color.WHITE);
+        return new RippleDrawable(
+                ColorStateList.valueOf(0x33FFFFFF), content, mask);
+    }
+
+    /** The status-pill dot. */
+    public static GradientDrawable dot(Context c, int color, int diameterPx) {
+        GradientDrawable d = new GradientDrawable();
+        d.setShape(GradientDrawable.OVAL);
+        d.setColor(color);
+        d.setSize(diameterPx, diameterPx);
+        return d;
+    }
+
+    // -------------------------------------------------------------- widgets
+
+    /**
+     * An icon button: a 48dp touch target wrapping a tinted 24dp glyph,
+     * optional content description. Layout params are left to the caller.
+     */
+    public static FrameLayout iconButton(
+            final Context c, int iconRes, int tint, String description,
+            final View.OnClickListener click) {
+        FrameLayout button = new FrameLayout(c);
+        int touch = dp(c, 48);
+        button.setLayoutParams(new ViewGroup.LayoutParams(touch, touch));
+        button.setBackground(circleRipple(c, Color.TRANSPARENT));
+        button.setClickable(true);
+        if (description != null) {
+            button.setContentDescription(description);
+        }
+        ImageView icon = new ImageView(c);
+        icon.setImageResource(iconRes);
+        icon.setColorFilter(tint);
+        int glyph = dp(c, 24);
+        FrameLayout.LayoutParams iconLp =
+                new FrameLayout.LayoutParams(glyph, glyph);
+        iconLp.gravity = Gravity.CENTER;
+        button.addView(icon, iconLp);
+        button.setOnClickListener(click);
+        return button;
+    }
+
+    /** A tinted icon view at an arbitrary size (inside a LinearLayout). */
+    public static ImageView icon(Context c, int iconRes, int tint, int sizeDp) {
+        ImageView icon = new ImageView(c);
+        icon.setImageResource(iconRes);
+        icon.setColorFilter(tint);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                dp(c, sizeDp), dp(c, sizeDp));
+        icon.setLayoutParams(lp);
+        return icon;
+    }
+
+    /** A styled TextView (the type scale). */
+    public static TextView text(
+            Context c, CharSequence value, int sizeSp, int color, boolean bold) {
+        TextView text = new TextView(c);
+        text.setText(value);
+        text.setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp);
+        text.setTextColor(color);
+        if (bold) {
+            text.setTypeface(Typeface.DEFAULT_BOLD);
+        }
+        return text;
+    }
+
+    /** One Material pill label (chips, status pills, topbar tags). */
+    public static TextView pill(
+            Context c, CharSequence value, int textColor, int backgroundColor) {
+        TextView pill = text(c, value, 12, textColor, false);
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        int hPad = dp(c, 10);
+        int vPad = dp(c, 4);
+        pill.setPadding(hPad, vPad, hPad, vPad);
+        pill.setBackground(rounded(c, backgroundColor, R_CHIP));
+        return pill;
+    }
+
+    // ------------------------------------------------------ layout shorthand
+
+    /** A LinearLayout column (optionally with a solid background). */
+    public static LinearLayout column(Context c, int backgroundColor) {
+        LinearLayout column = new LinearLayout(c);
+        column.setOrientation(LinearLayout.VERTICAL);
+        if (backgroundColor != 0) {
+            column.setBackgroundColor(backgroundColor);
+        }
+        return column;
+    }
+
+    /** A vertically centered LinearLayout row. */
+    public static LinearLayout row(Context c) {
+        LinearLayout row = new LinearLayout(c);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        return row;
+    }
+
+    /** A vertically centered LinearLayout row with a solid background. */
+    public static LinearLayout row(Context c, int backgroundColor) {
+        LinearLayout row = row(c);
+        if (backgroundColor != 0) {
+            row.setBackgroundColor(backgroundColor);
+        }
+        return row;
+    }
+
+    /** MATCH_PARENT/WRAP_CONTENT wrappers (keep call sites short). */
+    public static LinearLayout.LayoutParams linear(int width, int height) {
+        return new LinearLayout.LayoutParams(width, height);
+    }
+
+    public static LinearLayout.LayoutParams margins(
+            LinearLayout.LayoutParams lp, Context c,
+            int left, int top, int right, int bottom) {
+        lp.setMargins(dp(c, left), dp(c, top), dp(c, right), dp(c, bottom));
+        return lp;
+    }
+
+    // ----------------------------------------------------------------- text
+
+    /** Human-readable byte sizes (Settings > Resources). */
+    public static String humanBytes(long bytes) {
+        if (bytes < 1024) {
+            return bytes + " B";
+        }
+        double value = bytes;
+        for (String unit : new String[]{"KB", "MB", "GB"}) {
+            value /= 1024.0;
+            if (value < 1024.0) {
+                return String.format("%.1f %s", value, unit);
+            }
+        }
+        return String.format("%.1f TB", value / 1024.0);
+    }
+
+    /** Compact counts for Discover stats (1.2K, 3.4M...). */
+    public static String formatCount(long value) {
+        if (value < 1000) {
+            return String.valueOf(value);
+        }
+        if (value < 1_000_000L) {
+            return String.format("%.1fK", value / 1000.0);
+        }
+        return String.format("%.1fM", value / 1_000_000.0);
+    }
+
+    /** Relative time for instance cards + Discover ("2 d ago"). */
+    public static String relativeTime(String isoTimestamp) {
+        if (isoTimestamp == null || isoTimestamp.length() < 10) {
+            return "";
+        }
+        try {
+            long then = java.sql.Date.valueOf(
+                    isoTimestamp.substring(0, 10)).getTime();
+            long days = (System.currentTimeMillis() - then) / 86_400_000L;
+            if (days <= 0) {
+                return "today";
+            }
+            if (days == 1) {
+                return "yesterday";
+            }
+            if (days < 30) {
+                return days + " days ago";
+            }
+            if (days < 365) {
+                return (days / 30) + " mo ago";
+            }
+            return (days / 365) + " y ago";
+        } catch (IllegalArgumentException e) {
+            return isoTimestamp.substring(0, Math.min(10, isoTimestamp.length()));
+        }
+    }
+}
