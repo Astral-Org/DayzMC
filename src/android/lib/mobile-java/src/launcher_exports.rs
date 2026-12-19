@@ -1,0 +1,434 @@
+//! Android-only: the 29 JNI shims behind `org.fola.folamc.Launcher`.
+//!
+//! `launcher_jni.rs` implements every launcher operation as a pure,
+//! unit-testable helper (`settings_get`, `accounts_state`, …) — but a
+//! Java `native` method only binds to a `Java_org_fola_folamc_Launcher_…`
+//! **symbol** in the `.so`. For two sessions the APK shipped with only the
+//! two `Engine` shims: every `Launcher.*` call threw
+//! `UnsatisfiedLinkError` at runtime, which the UI's worker guards turned
+//! into null results (and the null-callback NPE crashed the app). This
+//! module closes the bridge: one `#[no_mangle]` shim per Java
+//! declaration, hand-rolled over the JNI function table exactly like
+//! `jni.rs` (no `jni` crate) — `NewStringUTF` (slot 167),
+//! `GetStringUTFChars` (169), `ReleaseStringUTFChars` (170) are the only
+//! table calls needed.
+//!
+//! Every shim is panic-caught (a panic across FFI is UB) and returns the
+//! helper's JSON envelope — `{"error": …}` on failure, rendered inline by
+//! the UI exactly like the desktop's dialog status lines. The Java side
+//! that binds to these shims is
+//! `src/android/apk/java/org/fola/folamc/Launcher.java`; the mangling
+//! (`Java_org_fola_folamc_Launcher_<method>`) assumes that package,
+//! class and method names — keep them in sync.
+//!
+//! The shims are Android-only: the whole module is cfg-gated in `lib.rs`,
+//! so the desktop still builds the pure helpers (and their tests) without
+//! an NDK.
+
+use std::ffi::CString;
+use std::os::raw::{c_char, c_void};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
+use serde_json::json;
+
+use crate::launcher_jni;
+
+// Opaque JNI handles.
+type JNIEnv = *mut c_void; // JNIEnv*
+type JClass = *mut c_void;
+type JString = *mut c_void;
+
+/// `JNINativeInterface` slot of `NewStringUTF`.
+const NEW_STRING_UTF: usize = 167;
+/// `JNINativeInterface` slot of `GetStringUTFChars`.
+const GET_STRING_UTF_CHARS: usize = 169;
+/// `JNINativeInterface` slot of `ReleaseStringUTFChars`.
+const RELEASE_STRING_UTF_CHARS: usize = 170;
+
+/// Read slot `i` of the `JNINativeInterface` table behind `env`.
+///
+/// # Safety
+/// `env` must be a valid `JNIEnv*` handed to us by the VM.
+unsafe fn table_fn(env: JNIEnv, slot: usize) -> *const c_void {
+    // env -> struct { const JNINativeInterface* functions; ... }
+    let table = *(env as *mut *const c_void);
+    // The table is an array of function pointers; read the slot.
+    *(table as *const *const c_void).add(slot)
+}
+
+/// Wrap `text` as a `java.lang.String` through the hand-rolled table.
+///
+/// # Safety
+/// `env` must be a valid `JNIEnv*` handed to us by the VM.
+unsafe fn new_string_utf(env: JNIEnv, text: &str) -> JString {
+    // A C string cannot carry an interior NUL — cut before converting.
+    let cut = text.find('\0').unwrap_or(text.len());
+    let c = match CString::new(&text[..cut]) {
+        Ok(c) => c,
+        Err(_) => return std::ptr::null_mut(), // unreachable after the cut
+    };
+    let fptr = table_fn(env, NEW_STRING_UTF);
+    let new_string_utf: unsafe extern "C" fn(JNIEnv, *const c_char) -> JString =
+        std::mem::transmute(fptr);
+    new_string_utf(env, c.as_ptr())
+}
+
+/// Read a `java.lang.String` argument into a Rust `String`.
+///
+/// A null reference (Java `null` passed through the bridge) reads as the
+/// empty string — the helpers then answer `{"error": …}` instead of the
+/// shim crashing the VM.
+///
+/// # Safety
+/// `env` must be a valid `JNIEnv*`; `jstr` must be a `jstring` from the
+/// same VM (or null).
+unsafe fn jstring_to_string(env: JNIEnv, jstr: JString) -> String {
+    if jstr.is_null() {
+        return String::new();
+    }
+    let fptr = table_fn(env, GET_STRING_UTF_CHARS);
+    let get: unsafe extern "C" fn(JNIEnv, JString, *mut c_char) -> *const c_char =
+        std::mem::transmute(fptr);
+    let chars = get(env, jstr, std::ptr::null_mut());
+    if chars.is_null() {
+        return String::new(); // out of memory — answer with "", not a crash
+    }
+    // GetStringUTFChars is NUL-terminated (modified UTF-8; the launcher's
+    // JSON/username traffic is plain UTF-8, lossy handles the rest).
+    let owned = std::ffi::CStr::from_ptr(chars).to_string_lossy().into_owned();
+    let release: unsafe extern "C" fn(JNIEnv, JString, *const c_char) =
+        std::mem::transmute(table_fn(env, RELEASE_STRING_UTF_CHARS));
+    release(env, jstr, chars);
+    owned
+}
+
+/// Panic-guard + string-out wrapper shared by every shim: a caught panic
+/// becomes the bridge's error envelope, never an abort across FFI.
+fn guarded(env: JNIEnv, name: &str, f: impl FnOnce() -> String) -> JString {
+    let out = match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(s) => s,
+        Err(_) => json!({ "error": format!("launcher {name} panicked") }).to_string(),
+    };
+    // # Safety: called from a JNI shim, env is the VM's own pointer.
+    unsafe { new_string_utf(env, &out) }
+}
+
+// ── lifecycle ─────────────────────────────────────────────────────────
+
+/// `Launcher.init(baseDir)` — pin the data dir; {ok, launcher, engine, arch}.
+#[no_mangle]
+pub extern "C" fn Java_org_fola_folamc_Launcher_init(
+    env: JNIEnv,
+    _class: JClass,
+    base_dir: JString,
+) -> JString {
+    let dir = unsafe { jstring_to_string(env, base_dir) };
+    guarded(env, "init", move || launcher_jni::init(&dir))
+}
+
+/// `Launcher.versionInfo()` — {launcher, engine, core}.
+#[no_mangle]
+pub extern "C" fn Java_org_fola_folamc_Launcher_versionInfo(env: JNIEnv, _class: JClass) -> JString {
+    guarded(env, "versionInfo", launcher_jni::version_info)
+}
+
+// ── settings.json ──────────────────────────────────────────────────────
+
+/// `Launcher.settingsGet()`.
+#[no_mangle]
+pub extern "C" fn Java_org_fola_folamc_Launcher_settingsGet(env: JNIEnv, _class: JClass) -> JString {
+    guarded(env, "settingsGet", launcher_jni::settings_get)
+}
+
+/// `Launcher.settingsApply(settingsJson)`.
+#[no_mangle]
+pub extern "C" fn Java_org_fola_folamc_Launcher_settingsApply(
+    env: JNIEnv,
+    _class: JClass,
+    settings: JString,
+) -> JString {
+    let raw = unsafe { jstring_to_string(env, settings) };
+    guarded(env, "settingsApply", move || launcher_jni::settings_apply(&raw))
+}
+
+// ── accounts ───────────────────────────────────────────────────────────
+
+/// `Launcher.accountsState()`.
+#[no_mangle]
+pub extern "C" fn Java_org_fola_folamc_Launcher_accountsState(
+    env: JNIEnv,
+    _class: JClass,
+) -> JString {
+    guarded(env, "accountsState", launcher_jni::accounts_state)
+}
+
+/// `Launcher.accountSwitch(name)`.
+#[no_mangle]
+pub extern "C" fn Java_org_fola_folamc_Launcher_accountSwitch(
+    env: JNIEnv,
+    _class: JClass,
+    name: JString,
+) -> JString {
+    let n = unsafe { jstring_to_string(env, name) };
+    guarded(env, "accountSwitch", move || launcher_jni::account_switch(&n))
+}
+
+/// `Launcher.accountSignOut()`.
+#[no_mangle]
+pub extern "C" fn Java_org_fola_folamc_Launcher_accountSignOut(
+    env: JNIEnv,
+    _class: JClass,
+) -> JString {
+    guarded(env, "accountSignOut", launcher_jni::account_sign_out)
+}
+
+/// `Launcher.sessionRefresh()`.
+#[no_mangle]
+pub extern "C" fn Java_org_fola_folamc_Launcher_sessionRefresh(
+    env: JNIEnv,
+    _class: JClass,
+) -> JString {
+    guarded(env, "sessionRefresh", launcher_jni::session_refresh)
+}
+
+// ── sign-in flows ──────────────────────────────────────────────────────
+
+/// `Launcher.authStartDeviceCode()`.
+#[no_mangle]
+pub extern "C" fn Java_org_fola_folamc_Launcher_authStartDeviceCode(
+    env: JNIEnv,
+    _class: JClass,
+) -> JString {
+    guarded(env, "authStartDeviceCode", launcher_jni::auth_start_device_code)
+}
+
+/// `Launcher.authPollDeviceCode(deviceCode)`.
+#[no_mangle]
+pub extern "C" fn Java_org_fola_folamc_Launcher_authPollDeviceCode(
+    env: JNIEnv,
+    _class: JClass,
+    device_code: JString,
+) -> JString {
+    let code = unsafe { jstring_to_string(env, device_code) };
+    guarded(env, "authPollDeviceCode", move || {
+        launcher_jni::auth_poll_device_code(&code)
+    })
+}
+
+/// `Launcher.elybyLogin(user, pass, otp)`.
+#[no_mangle]
+pub extern "C" fn Java_org_fola_folamc_Launcher_elybyLogin(
+    env: JNIEnv,
+    _class: JClass,
+    user: JString,
+    pass: JString,
+    otp: JString,
+) -> JString {
+    let (u, p, o) = unsafe {
+        (
+            jstring_to_string(env, user),
+            jstring_to_string(env, pass),
+            jstring_to_string(env, otp),
+        )
+    };
+    guarded(env, "elybyLogin", move || launcher_jni::elyby_login(&u, &p, &o))
+}
+
+/// `Launcher.offlineProfile(name)`.
+#[no_mangle]
+pub extern "C" fn Java_org_fola_folamc_Launcher_offlineProfile(
+    env: JNIEnv,
+    _class: JClass,
+    name: JString,
+) -> JString {
+    let n = unsafe { jstring_to_string(env, name) };
+    guarded(env, "offlineProfile", move || launcher_jni::offline_profile(&n))
+}
+
+// ── instances ──────────────────────────────────────────────────────────
+
+/// `Launcher.instancesList()`.
+#[no_mangle]
+pub extern "C" fn Java_org_fola_folamc_Launcher_instancesList(
+    env: JNIEnv,
+    _class: JClass,
+) -> JString {
+    guarded(env, "instancesList", launcher_jni::instances_list)
+}
+
+/// `Launcher.instanceCreate(instanceConfigJson)`.
+#[no_mangle]
+pub extern "C" fn Java_org_fola_folamc_Launcher_instanceCreate(
+    env: JNIEnv,
+    _class: JClass,
+    cfg: JString,
+) -> JString {
+    let raw = unsafe { jstring_to_string(env, cfg) };
+    guarded(env, "instanceCreate", move || launcher_jni::instance_create(&raw))
+}
+
+/// `Launcher.instancesImport(pathsJson)`.
+#[no_mangle]
+pub extern "C" fn Java_org_fola_folamc_Launcher_instancesImport(
+    env: JNIEnv,
+    _class: JClass,
+    paths: JString,
+) -> JString {
+    let raw = unsafe { jstring_to_string(env, paths) };
+    guarded(env, "instancesImport", move || launcher_jni::instances_import(&raw))
+}
+
+// ── catalog ────────────────────────────────────────────────────────────
+
+/// `Launcher.catalogState()`.
+#[no_mangle]
+pub extern "C" fn Java_org_fola_folamc_Launcher_catalogState(
+    env: JNIEnv,
+    _class: JClass,
+) -> JString {
+    guarded(env, "catalogState", launcher_jni::catalog_state)
+}
+
+/// `Launcher.catalogVersions()`.
+#[no_mangle]
+pub extern "C" fn Java_org_fola_folamc_Launcher_catalogVersions(
+    env: JNIEnv,
+    _class: JClass,
+) -> JString {
+    guarded(env, "catalogVersions", launcher_jni::catalog_versions)
+}
+
+/// `Launcher.catalogLoaders(loader, gameVersion)`.
+#[no_mangle]
+pub extern "C" fn Java_org_fola_folamc_Launcher_catalogLoaders(
+    env: JNIEnv,
+    _class: JClass,
+    loader: JString,
+    game_version: JString,
+) -> JString {
+    let (l, v) = unsafe {
+        (
+            jstring_to_string(env, loader),
+            jstring_to_string(env, game_version),
+        )
+    };
+    guarded(env, "catalogLoaders", move || launcher_jni::catalog_loaders(&l, &v))
+}
+
+/// `Launcher.catalogFetchAll()`.
+#[no_mangle]
+pub extern "C" fn Java_org_fola_folamc_Launcher_catalogFetchAll(
+    env: JNIEnv,
+    _class: JClass,
+) -> JString {
+    guarded(env, "catalogFetchAll", launcher_jni::catalog_fetch_all)
+}
+
+/// `Launcher.catalogSearch(query)`.
+#[no_mangle]
+pub extern "C" fn Java_org_fola_folamc_Launcher_catalogSearch(
+    env: JNIEnv,
+    _class: JClass,
+    query: JString,
+) -> JString {
+    let q = unsafe { jstring_to_string(env, query) };
+    guarded(env, "catalogSearch", move || launcher_jni::catalog_search(&q))
+}
+
+/// `Launcher.catalogItems(source, kind)`.
+#[no_mangle]
+pub extern "C" fn Java_org_fola_folamc_Launcher_catalogItems(
+    env: JNIEnv,
+    _class: JClass,
+    source: JString,
+    kind: JString,
+) -> JString {
+    let (s, k) = unsafe {
+        (
+            jstring_to_string(env, source),
+            jstring_to_string(env, kind),
+        )
+    };
+    guarded(env, "catalogItems", move || launcher_jni::catalog_items(&s, &k))
+}
+
+/// `Launcher.catalogIconPath(url)`.
+#[no_mangle]
+pub extern "C" fn Java_org_fola_folamc_Launcher_catalogIconPath(
+    env: JNIEnv,
+    _class: JClass,
+    url: JString,
+) -> JString {
+    let u = unsafe { jstring_to_string(env, url) };
+    guarded(env, "catalogIconPath", move || launcher_jni::catalog_icon_path(&u))
+}
+
+// ── client jars ────────────────────────────────────────────────────────
+
+/// `Launcher.clientJars()`.
+#[no_mangle]
+pub extern "C" fn Java_org_fola_folamc_Launcher_clientJars(env: JNIEnv, _class: JClass) -> JString {
+    guarded(env, "clientJars", launcher_jni::client_jars)
+}
+
+/// `Launcher.clientJarDownload(version)`.
+#[no_mangle]
+pub extern "C" fn Java_org_fola_folamc_Launcher_clientJarDownload(
+    env: JNIEnv,
+    _class: JClass,
+    version: JString,
+) -> JString {
+    let v = unsafe { jstring_to_string(env, version) };
+    guarded(env, "clientJarDownload", move || launcher_jni::client_jar_download(&v))
+}
+
+/// `Launcher.clientJarDelete(name)`.
+#[no_mangle]
+pub extern "C" fn Java_org_fola_folamc_Launcher_clientJarDelete(
+    env: JNIEnv,
+    _class: JClass,
+    name: JString,
+) -> JString {
+    let n = unsafe { jstring_to_string(env, name) };
+    guarded(env, "clientJarDelete", move || launcher_jni::client_jar_delete(&n))
+}
+
+// ── system ─────────────────────────────────────────────────────────────
+
+/// `Launcher.storageScan()`.
+#[no_mangle]
+pub extern "C" fn Java_org_fola_folamc_Launcher_storageScan(
+    env: JNIEnv,
+    _class: JClass,
+) -> JString {
+    guarded(env, "storageScan", launcher_jni::storage_scan)
+}
+
+/// `Launcher.repairFolders()`.
+#[no_mangle]
+pub extern "C" fn Java_org_fola_folamc_Launcher_repairFolders(
+    env: JNIEnv,
+    _class: JClass,
+) -> JString {
+    guarded(env, "repairFolders", launcher_jni::repair_folders)
+}
+
+/// `Launcher.javaRuntimeInfo()`.
+#[no_mangle]
+pub extern "C" fn Java_org_fola_folamc_Launcher_javaRuntimeInfo(
+    env: JNIEnv,
+    _class: JClass,
+) -> JString {
+    guarded(env, "javaRuntimeInfo", launcher_jni::java_runtime_info)
+}
+
+/// `Launcher.cacheClear(kind)`.
+#[no_mangle]
+pub extern "C" fn Java_org_fola_folamc_Launcher_cacheClear(
+    env: JNIEnv,
+    _class: JClass,
+    kind: JString,
+) -> JString {
+    let k = unsafe { jstring_to_string(env, kind) };
+    guarded(env, "cacheClear", move || launcher_jni::cache_clear(&k))
+}

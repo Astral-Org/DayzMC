@@ -19,7 +19,10 @@
 //!    calls (`org.fola.folamc.Engine`), plus the probe report they serve;
 //! 8. [`launcher_jni`] — the launcher surface (`org.fola.folamc.Launcher`):
 //!    settings, accounts, auth, instances and the catalog, served from the
-//!    shared `launcher-core` crate over JSON.
+//!    shared `launcher-core` crate over JSON;
+//! 9. [`launcher_exports`] — the 29 Android-only `#[no_mangle]` shims that
+//!    bind `org.fola.folamc.Launcher` to the `launcher_jni` helpers —
+//!    without them every launcher call died with `UnsatisfiedLinkError`.
 //!
 //! P0 was a pure model crate (no I/O, no FFI). P1 keeps the engine model
 //! and adds the launcher bridge: `launcher-core` brings reqwest/tokio
@@ -34,6 +37,18 @@ pub mod launcher_jni;
 pub mod provision;
 pub mod render;
 pub mod runtime;
+
+/// The launcher's own version, from the **exact file** the desktop crate
+/// compiles (`src/version.rs`), included by path so the two can never
+/// drift: `version::version()` is ENV-when-set, `DEFAULT_VERSION`
+/// otherwise — identical rule to the desktop.
+#[path = "../../../../version.rs"]
+pub mod version;
+
+// The JNI shims need bionic's symbols; the pure helpers above build and
+// are unit-tested on every host.
+#[cfg(target_os = "android")]
+pub mod launcher_exports;
 
 pub use bridge::{BridgeError, JniBridge, SurfaceHandle};
 pub use catalog::{CatalogEntry, JavaFeatureLevel, RuntimeCatalog};

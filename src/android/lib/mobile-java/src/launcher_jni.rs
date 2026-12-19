@@ -63,10 +63,12 @@ pub fn init(base_dir: &str) -> String {
     })
 }
 
-/// The launcher-core version, overridable by the build env like the
-/// desktop's `version.rs`.
+/// The launcher-core version — the exact rule the desktop's `version.rs`
+/// applies (`crate::version` is that file, included by path): the
+/// `FOLAMC_VERSION` environment variable when set, otherwise the
+/// in-source `DEFAULT_VERSION` ("0.1.0_1a"). No ENV needed on Android.
 pub fn launcher_version() -> String {
-    std::env::var("FOLAMC_VERSION").unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_string())
+    crate::version::version()
 }
 
 /// `Launcher.versionInfo()`.
@@ -535,6 +537,18 @@ mod tests {
         let v: Value = serde_json::from_str(&version_info()).unwrap();
         assert!(v["launcher"].as_str().is_some());
         assert!(v["engine"].as_str().is_some());
+    }
+
+    #[test]
+    fn launcher_version_is_the_shared_version_rs_default() {
+        // The bridge must show the desktop's number: ENV when set (release
+        // builds), the shared src/version.rs DEFAULT_VERSION otherwise.
+        let expected = std::env::var("FOLAMC_VERSION")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| crate::version::DEFAULT_VERSION.to_string());
+        assert_eq!(launcher_version(), expected);
     }
 
     #[test]
