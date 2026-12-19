@@ -34,6 +34,12 @@
 # ANDROID_HOME / FOLAMC_ANDROID_SDK is reused). FOLAMC_ANDROID_LIB_ONLY=1
 # keeps the Rust-only library flow for CI. Windows cross-builds from
 # Linux need mingw-w64 (apt install mingw-w64).
+#
+# The APK dexing step downloads R8 from Google Maven / the R8 CI bucket
+# (one-time, into Build/.cache/r8/) because build-tools 34.0.0's bundled
+# D8 has a known NullPointerException on anonymous inner classes (the
+# "Cannot invoke String.length() because <parameter1> is null" crash
+# in com.android.tools.r8.graph.u2.<init>). R8 8.1.56+ fixes it.
 
 set -euo pipefail
 
@@ -44,6 +50,9 @@ BIN_NAME=folamc
 CRATE_BIN=dayz-horizon-m3
 OS_NAMES=(windows linux macos android)
 ANDROID_ABIS="${FOLAMC_ANDROID_ABIS:-aarch64-linux-android}"
+# R8 jar (bundles D8). 8.1.56 is the version Android's own docs recommend
+# for the anonymous-inner-class NPE; override with FOLAMC_R8_VERSION.
+R8_VERSION="${FOLAMC_R8_VERSION:-8.1.56}"
 
 HOST="$(uname -s)"
 case "$HOST" in
@@ -89,6 +98,7 @@ Environment variables (still supported):
   FOLAMC_ANDROID_LIB_ONLY=1   Same as --lib-only
   FOLAMC_ANDROID_SDK          Reuse an existing SDK (must be writable for installs)
   FOLAMC_ANDROID_NDK          Reuse an existing NDK (e.g. /opt/android-ndk from yay)
+  FOLAMC_R8_VERSION           R8 version to download (default: 8.1.56)
   ANDROID_HOME / ANDROID_SDK_ROOT  Same as FOLAMC_ANDROID_SDK
 EOF
 }
@@ -336,7 +346,55 @@ PYEXTRACT
     fi
 }
 
-# Can we create/write inside $1 or its nearest existing ancestor?
+# Add files/dirs to an existing zip archive (the .apk).
+#   $1 = archive path
+#   $2 = base directory (entry names are made relative to this)
+#   $3 = "store" (no compression) or "deflate"
+#   $4+ = paths relative to $2; directories are walked recursively
+#
+# Uses python3 if available, else `zip`. Neither is guaranteed on a bare
+# Arch install — `zip` in particular is not in the base group, which is
+# why the build used to die with "zip: command not found" after d8
+# succeeded.
+zip_add_to_archive() {
+    local apk="$1" base="$2" mode="$3"; shift 3
+
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$apk" "$base" "$mode" "$@" <<'PYZIPADD'
+import sys, zipfile, os
+apk, base, mode = sys.argv[1], sys.argv[2], sys.argv[3]
+paths = sys.argv[4:]
+comp = zipfile.ZIP_STORED if mode == 'store' else zipfile.ZIP_DEFLATED
+with zipfile.ZipFile(apk, 'a', zipfile.ZIP_DEFLATED) as z:
+    for p in paths:
+        full = os.path.join(base, p)
+        if os.path.isdir(full):
+            for root, _, files in os.walk(full):
+                for f in files:
+                    fp = os.path.join(root, f)
+                    arc = os.path.relpath(fp, base).replace(os.sep, '/')
+                    z.write(fp, arc, compress_type=comp)
+        elif os.path.isfile(full):
+            arc = os.path.relpath(full, base).replace(os.sep, '/')
+            z.write(full, arc, compress_type=comp)
+        else:
+            sys.stderr.write("error: missing %s\n" % full)
+            sys.exit(1)
+PYZIPADD
+        return $?
+    fi
+
+    if command -v zip >/dev/null 2>&1; then
+        local -a zflags=(-q -X)
+        [ "$mode" = "store" ] && zflags+=(-0)
+        (cd "$base" && zip "${zflags[@]}" "$apk" "$@") >/dev/null
+        return $?
+    fi
+
+    printf 'error: neither python3 nor zip is available; install one (pacman -S python, or pacman -S zip) and rerun\n' >&2
+    return 1
+}
+
 _dir_writable() {
     local d="$1"
     while [ -n "$d" ] && [ ! -e "$d" ]; do d="$(dirname "$d")"; done
@@ -445,31 +503,16 @@ ensure_android_sdk() {
     yes | "$sdkmgr" --sdk_root="$sdk" --licenses >/dev/null 2>&1 || true
     set -o pipefail
 
-    # Prefer build-tools 35.0.0 (newer R8/D8 fixes NPEs on anonymous classes);
-    # fall back to 34.0.0 if 35 is unavailable.
     local -a missing=()
-    [ -z "$(ls -1d "$sdk"/build-tools/* 2>/dev/null || true)" ] && missing+=("build-tools;35.0.0")
+    [ -z "$(ls -1d "$sdk"/build-tools/* 2>/dev/null || true)" ] && missing+=("build-tools;34.0.0")
     [ -z "$(ls -d "$sdk"/platforms/*/android.jar 2>/dev/null || true)" ] && missing+=("platforms;android-34")
     if [ "${#missing[@]}" -gt 0 ]; then
         say "==> android: sdkmanager install ${missing[*]} (one-time, ~120 MB)"
         local log="Build/.cache/sdkmanager-install.log"
         if ! "$sdkmgr" --sdk_root="$sdk" "${missing[@]}" >"$log" 2>&1; then
-            if printf '%s\n' "${missing[@]}" | grep -qx 'build-tools;35.0.0'; then
-                note "android: build-tools;35.0.0 failed — trying build-tools;34.0.0"
-                local -a retry=()
-                for m in "${missing[@]}"; do
-                    if [ "$m" = "build-tools;35.0.0" ]; then retry+=("build-tools;34.0.0"); else retry+=("$m"); fi
-                done
-                if ! "$sdkmgr" --sdk_root="$sdk" "${retry[@]}" >"$log" 2>&1; then
-                    tail -20 "$log" >&2
-                    note "android: the sdkmanager install failed — see the log tail above"
-                    return 1
-                fi
-            else
-                tail -20 "$log" >&2
-                note "android: the sdkmanager install failed — see the log tail above"
-                return 1
-            fi
+            tail -20 "$log" >&2
+            note "android: the sdkmanager install failed — see the log tail above"
+            return 1
         fi
     fi
     ANDROID_SDK_RESOLVED="$sdk"
@@ -477,8 +520,6 @@ ensure_android_sdk() {
     return 0
 }
 
-# Detect a system NDK (Arch's `yay -S android-ndk`, AUR android-ndk-* etc.)
-# before falling back to downloading one through sdkmanager.
 find_system_ndk() {
     local -a cands=()
     [ -n "${ANDROID_NDK_HOME:-}" ] && cands+=("$ANDROID_NDK_HOME")
@@ -571,6 +612,47 @@ find_android_clang() {
     wrapper="$(find "$bin" -maxdepth 1 -name "$1*-clang" 2>/dev/null | sort | head -1)"
     [ -n "$wrapper" ] || return 1
     printf '%s\n' "$wrapper"
+}
+
+# Download R8 (the standalone dexer — same codebase as D8, but a version
+# that does NOT have the anonymous-inner-class NPE that build-tools 34.0.0's
+# bundled d8 hits).
+#
+# IMPORTANT — two gotchas:
+#   1. The jar path is returned on STDOUT (the caller does r8jar="$(ensure_r8)").
+#      Any progress message inside this function MUST go to STDERR (use `note`,
+#      not `say`) — otherwise it pollutes the returned path and the caller's
+#      `java -cp "$r8jar"` becomes a broken multi-line classpath.
+#   2. R8 stable releases live on Google Maven (maven.google.com) and the R8
+#      CI bucket (storage.googleapis.com/r8-releases). Maven Central does NOT
+#      host them — r8-<v>.jar 404s there.
+ensure_r8() {
+    local jar="Build/.cache/r8/r8-$R8_VERSION.jar"
+    if [ -f "$jar" ] && [ -s "$jar" ]; then
+        printf '%s\n' "$ROOT/$jar"
+        return 0
+    fi
+    mkdir -p "Build/.cache/r8"
+
+    local -a urls=(
+        "https://maven.google.com/com/android/tools/r8/$R8_VERSION/r8-$R8_VERSION.jar"
+        "https://storage.googleapis.com/r8-releases/raw/$R8_VERSION/r8lib.jar"
+    )
+
+    for url in "${urls[@]}"; do
+        # stderr — NOT stdout — see the note above.
+        note "android apk: fetching R8 $R8_VERSION from $url"
+        if curl -sSfL -o "$jar" "$url"; then
+            if [ -s "$jar" ]; then
+                printf '%s\n' "$ROOT/$jar"
+                return 0
+            fi
+        fi
+        rm -f "$jar"
+    done
+
+    note "android apk: could not download R8 $R8_VERSION from Google Maven or the R8 CI bucket"
+    return 1
 }
 
 build_android() {
@@ -674,12 +756,7 @@ build_android_apk() {
         --java "$work/gen" "$work/res.zip" \
         || { note "android apk: aapt2 link failed"; return 1; }
 
-    # javac — compile at release 8 (bootclasspath = android.jar) and strip
-    # debug attributes with -g:none. The -g:none is the primary fix for the
-    # D8 "NullPointerException: Cannot invoke String.length() ... u2.<init>"
-    # crash on anonymous inner classes (MainActivity$1.class). Fall back to
-    # release 11 / full debug info only if the stripped build fails.
-    say "==> android apk: javac (release 8, -g:none; fallbacks if needed) + d8 (min-api 21)"
+    say "==> android apk: javac (release 8, -g:none; fallbacks if needed)"
     local -a javasrcs=("$apk_src"/java/org/fola/folamc/*.java "$work"/gen/org/fola/folamc/R.java)
     local compiled=0
     if javac -source 8 -target 8 -bootclasspath "$pj" -g:none -nowarn \
@@ -704,17 +781,42 @@ build_android_apk() {
     mapfile -t classfiles < <(find "$work/classes" -name '*.class')
     [ "${#classfiles[@]}" -gt 0 ] || { note "android apk: no .class files produced"; return 1; }
 
-    # d8 — try --release first, then --debug (less optimization, dodges some
-    # R8 NPEs), then any other build-tools' d8 on disk (newer R8 fixes bugs).
+    # d8 — use R8 when available (fixed version), else build-tools d8.
     local d8_ok=0
     local d8log="$work/d8.log"
     : > "$d8log"
-    if "$bt/d8" --release --min-api 21 --lib "$pj" --output "$work/dex" \
-        "${classfiles[@]}" 2>"$d8log"; then
-        d8_ok=1
+
+    local r8jar=""
+    if r8jar="$(ensure_r8)"; then
+        say "==> android apk: dexing with R8 $R8_VERSION (D8 via R8 jar)"
+        if java -cp "$r8jar" com.android.tools.r8.D8 \
+            --release --min-api 21 --lib "$pj" --output "$work/dex" \
+            "${classfiles[@]}" 2>"$d8log"; then
+            d8_ok=1
+        fi
+        if [ "$d8_ok" = 0 ]; then
+            note "android apk: R8 --release failed — retrying with --debug"
+            rm -rf "$work/dex"; mkdir -p "$work/dex"
+            if java -cp "$r8jar" com.android.tools.r8.D8 \
+                --debug --min-api 21 --lib "$pj" --output "$work/dex" \
+                "${classfiles[@]}" 2>>"$d8log"; then
+                d8_ok=1
+            fi
+        fi
+    else
+        note "android apk: R8 $R8_VERSION not available — falling back to build-tools d8"
+    fi
+
+    if [ "$d8_ok" = 0 ]; then
+        note "android apk: trying build-tools d8 ($bt)"
+        rm -rf "$work/dex"; mkdir -p "$work/dex"
+        if "$bt/d8" --release --min-api 21 --lib "$pj" --output "$work/dex" \
+            "${classfiles[@]}" 2>>"$d8log"; then
+            d8_ok=1
+        fi
     fi
     if [ "$d8_ok" = 0 ]; then
-        note "android apk: d8 --release failed — retrying with --debug"
+        note "android apk: build-tools d8 --release failed — retrying with --debug"
         rm -rf "$work/dex"; mkdir -p "$work/dex"
         if "$bt/d8" --debug --min-api 21 --lib "$pj" --output "$work/dex" \
             "${classfiles[@]}" 2>>"$d8log"; then
@@ -735,18 +837,20 @@ build_android_apk() {
             fi
         done
     fi
+
     if [ "$d8_ok" = 0 ]; then
         note "android apk: d8 failed — see $d8log"
         tail -30 "$d8log" >&2 || true
-        note "android apk: if this is the NPE on MainActivity\$1.class, rewrite that"
-        note "android apk: anonymous inner class in src/android/apk/java/org/fola/folamc/"
-        note "android apk: MainActivity.java as a named nested class or a lambda, then rerun."
+        note "android apk: try setting FOLAMC_R8_VERSION=8.1.56 (or another newer R8)"
+        note "android apk: or rewrite the anonymous inner class in"
+        note "android apk: src/android/apk/java/org/fola/folamc/MainActivity.java"
+        note "android apk: as a named nested class or a lambda."
         return 1
     fi
     [ -f "$work/dex/classes.dex" ] || { note "android apk: d8 produced no classes.dex"; return 1; }
 
     cp "$work/base.apk" "$work/unsigned.apk"
-    (cd "$work/dex" && zip -qX "$abs/unsigned.apk" classes.dex) \
+    zip_add_to_archive "$abs/unsigned.apk" "$work/dex" deflate classes.dex \
         || { note "android apk: could not add classes.dex"; return 1; }
     local abi dir
     for abi in "${abis[@]}"; do
@@ -755,7 +859,7 @@ build_android_apk() {
         mkdir -p "$work/jni/lib/$dir"
         cp "Build/android/$abi/libdayzmc_mobile_java.so" "$work/jni/lib/$dir/"
     done
-    (cd "$work/jni" && zip -qX0r "$abs/unsigned.apk" lib) \
+    zip_add_to_archive "$abs/unsigned.apk" "$work/jni" store lib \
         || { note "android apk: could not add the native libraries"; return 1; }
 
     say "==> android apk: zipalign (page-aligned) + apksigner"

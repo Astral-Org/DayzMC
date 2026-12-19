@@ -365,8 +365,6 @@ function Ensure-AndroidTarget($abi) {
     return $true
 }
 
-# A system NDK (Arch's `yay -S android-ndk`, AUR android-ndk-* etc.) —
-# the standard locations plus the env vars those packages expose.
 function Find-SystemNdk {
     $candidates = New-Object 'System.Collections.Generic.List[string]'
     if ($env:ANDROID_NDK_HOME) { $candidates.Add($env:ANDROID_NDK_HOME) }
@@ -403,8 +401,6 @@ function Find-AndroidClang($triple) {
         Where-Object { Test-Path $_ } |
         Select-Object -First 1
     if (-not $bin) { return '' }
-    # <triple><api>-clang wrappers; the sort picks the lowest API
-    # (minSdk 21), matching the sh side.
     $clang = Get-ChildItem $bin -Filter "$triple-*-clang" -File -ErrorAction SilentlyContinue |
         Sort-Object Name | Select-Object -First 1
     if ($clang) { return $clang.FullName }
@@ -477,7 +473,7 @@ function Build-Android {
 if ($Clean) { Clean-Outputs }
 
 Pick-Targets
-Choose-AndroidFlags
+Choose-Android-Flags
 
 $Failed = New-Object 'System.Collections.Generic.List[string]'
 
