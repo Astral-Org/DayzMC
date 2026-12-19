@@ -736,6 +736,16 @@ build_android_apk() {
     local out="Build/android/FolaMC-$ver-$suffix.apk"
 
     local apk_src="$ROOT/src/android/apk"
+    # MainActivity imports org.fola.folamc.ui.* (the ported launcher UI).
+    # If that tree is absent the checkout is stale or partial, and javac
+    # would drown the user in "package org.fola.folamc.ui does not exist"
+    # noise without saying why. Diagnose it up front instead.
+    if [ ! -f "$apk_src/java/org/fola/folamc/ui/FolaApp.java" ]; then
+        note "android apk: $apk_src/java/org/fola/folamc/ui/ is missing from this checkout"
+        note "android apk: MainActivity imports it — the tree is stale or half-pulled."
+        note "android apk: run: git stash && git pull && git stash pop  (or: git checkout origin/main -- src/android)"
+        return 1
+    fi
     local work="Build/.apk-work"
     local abs="$ROOT/$work"
     rm -rf "$work"

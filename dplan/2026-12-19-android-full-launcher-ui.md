@@ -222,3 +222,34 @@ the 20 theme palettes are hue-rotated previews of the kit schemes (the
 persisted palette id is the same one the desktop resolves exactly), and
 phones fold "Move to Rust" + the create-instance split-menu into the
 account dropdown / action row to keep the topbar single-line.
+
+## Round 2 — the first real javac run (19.12.26, evening)
+
+Symptom, from the host build log: `javac` failed all four fallback
+attempts with six "package org.fola.folamc.ui does not exist" imports
+plus the four anonymous-`@Override` cascades — while the same run's
+cargo and aapt2 stages were green.
+
+Diagnosis: the tree at HEAD is complete (ui/ subpackages present,
+package declarations correct, the `find` in `build.sh` recursive), so
+that exact noise means the *local* checkout is missing
+`apk/java/org/fola/folamc/ui/` — a stale or half-pulled tree. What this
+round changes in the repo:
+
+- `30-1` the one real defect the first actual `javac -source 8` run
+  found: `SettingsLayer.paintNav` called `getChildAt` on a `View`-typed
+  local after the `instanceof LinearLayout` guard — cast once into a
+  `LinearLayout row` local. Round 1's "compiles with javac -source 8"
+  acceptance claim was recorded without running javac; this round runs
+  the real flow end to end: aapt2 compile + link, javac (23 sources,
+  242 classes), R8 8.1.56 d8 (`--release --min-api 21`, 178 KB
+  classes.dex), the dex/`.so` zip steps, `zipalign -p 4096`, apksigner
+  sign + verify, and `aapt2 dump badging` (org.fola.folamc, minSdk 21,
+  targetSdk 34).
+- `30-2` `build.sh` fails loudly before javac when the ui tree is
+  missing, printing the recovery commands; a stale checkout now reads
+  as a one-line diagnosis, not ten cryptic errors. Same note added to
+  `src/android/README.md`.
+
+Host fix (not a repo bug): `git stash && git pull && git stash pop`,
+then rerun `./build.sh`.

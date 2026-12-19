@@ -50,6 +50,12 @@ FOLAMC_ANDROID_LIB_ONLY=1 FOLAMC_TARGETS=3 ./build.sh
    generated sideload keystore `Build/.cache/folamc-debug.keystore`
    (alias/password `folamc`) and verify.
 
+If the checkout is stale or half-pulled and
+`apk/java/org/fola/folamc/ui/` is missing, the pack step fails
+immediately with the recovery commands
+(`git stash && git pull && git stash pop`) instead of a wall of
+`package org.fola.folamc.ui does not exist` javac errors.
+
 The launcher icon comes from `src/lib/assets/{96,256}/…`; the nine preset
 skins ship from `src/lib/assets/skins/` through `res/raw/` (no binary
 duplicates in `src/android/`); the Material-style icon set lives in
