@@ -11,24 +11,26 @@ use super::*;
 #[derive(Clone, Copy)]
 pub(super) struct SkinPreset {
     pub name: &'static str,
-    pub hair: u32,
-    pub skin: u32,
-    pub shirt: u32,
-    pub pants: u32,
-    pub shoes: u32,
-    pub accent: u32,
+    /// Embedded 64x64 texture under `src/lib/assets/` (see [`EmbeddedAssets`]).
+    pub asset: &'static str,
+    /// Slim (3px) arm model, as used by Alex in Minecraft.
+    pub slim: bool,
 }
 
-
-pub(super) const SKIN_PRESETS: [SkinPreset; 8] = [
-    SkinPreset { name: "Steve", hair: 0x3B2A1E, skin: 0xC9946A, shirt: 0x2CB5A8, pants: 0x3F3C9B, shoes: 0x5B5B5B, accent: 0x4DD0C4 },
-    SkinPreset { name: "Alex", hair: 0xD9792B, skin: 0xF3C7A5, shirt: 0x8BBF62, pants: 0x6E4A2F, shoes: 0x8E8E8E, accent: 0xA6E07C },
-    SkinPreset { name: "Ari", hair: 0x5A3B27, skin: 0xD8A47C, shirt: 0xE07A9A, pants: 0x45506E, shoes: 0x353535, accent: 0xFF9AB8 },
-    SkinPreset { name: "Efe", hair: 0x1E1A17, skin: 0x8C5C3C, shirt: 0x6C63D8, pants: 0x2F3555, shoes: 0x404040, accent: 0x9C94FF },
-    SkinPreset { name: "Kai", hair: 0xE7C26A, skin: 0xEBC09A, shirt: 0x3C8FD9, pants: 0x34415E, shoes: 0x505050, accent: 0x73B8FF },
-    SkinPreset { name: "Makena", hair: 0x7A3A28, skin: 0x9B6848, shirt: 0xE8A54B, pants: 0x5A3E67, shoes: 0x3C3C3C, accent: 0xFFC06A },
-    SkinPreset { name: "Noor", hair: 0x2B1C15, skin: 0xB67D58, shirt: 0x43B07C, pants: 0x394A67, shoes: 0x4A4A4A, accent: 0x76DDAA },
-    SkinPreset { name: "Sunny", hair: 0xE5B94F, skin: 0xD8A377, shirt: 0xDD5F6A, pants: 0x3D5480, shoes: 0x444444, accent: 0xFF8A93 },
+/// Minecraft's official default skins, embedded from the vanilla client
+/// (`assets/minecraft/textures/entity/player/...`) so the cards show the
+/// real Steve, Alex, Ari, Efe, Kai, Makena, Noor, Sunny and Zuri skins
+/// instead of hand-drawn approximations.
+pub(super) const SKIN_PRESETS: [SkinPreset; 9] = [
+    SkinPreset { name: "Steve", asset: "skins/steve.png", slim: false },
+    SkinPreset { name: "Alex", asset: "skins/alex.png", slim: true },
+    SkinPreset { name: "Ari", asset: "skins/ari.png", slim: false },
+    SkinPreset { name: "Efe", asset: "skins/efe.png", slim: false },
+    SkinPreset { name: "Kai", asset: "skins/kai.png", slim: false },
+    SkinPreset { name: "Makena", asset: "skins/makena.png", slim: false },
+    SkinPreset { name: "Noor", asset: "skins/noor.png", slim: false },
+    SkinPreset { name: "Sunny", asset: "skins/sunny.png", slim: false },
+    SkinPreset { name: "Zuri", asset: "skins/zuri.png", slim: false },
 ];
 
 #[derive(Clone)]
@@ -68,6 +70,8 @@ pub(super) struct SkinState {
     /// preset, rasterized once on first use (the cards are 3D like the
     /// big preview — no flat blocky avatars anymore).
     pub preset_frames: Vec<Option<Arc<RenderImage>>>,
+    /// Head-only renders for the saved-skins cards, cached by saved index.
+    pub saved_frames: Vec<Option<Arc<RenderImage>>>,
 }
 
 impl SkinState {
@@ -87,6 +91,7 @@ impl SkinState {
             frame_key: (u64::MAX, 0, 0, 0),
             generation: 0,
             preset_frames: vec![None; SKIN_PRESETS.len()],
+            saved_frames: Vec::new(),
         }
     }
 
@@ -169,12 +174,27 @@ impl SkinState {
         }
         self.preset_frames[idx].clone()
     }
+
+    /// Head-only render for the saved-skin card `idx`, cached for the
+    /// lifetime of the tab. The old card showed the raw 64x64 texture sheet,
+    /// which looked like a random crop; this shows the actual player face.
+    pub(super) fn saved_frame(&mut self, idx: usize) -> Option<Arc<RenderImage>> {
+        if self.saved_frames.len() <= idx {
+            self.saved_frames.resize(idx + 1, None);
+        }
+        if self.saved_frames[idx].is_none() {
+            let tex = SkinTexture::from_png(&self.saved.get(idx)?.path)?;
+            self.saved_frames[idx] = Some(skin3d::render_head(&tex, 22.0, 4.0, 72, 72));
+        }
+        self.saved_frames[idx].clone()
+    }
 }
 
 fn saved_skin_card(
     index: usize,
     skin: SavedSkin,
     selected: bool,
+    thumb: Option<Arc<RenderImage>>,
     view: WeakEntity<JavaClientView>,
 ) -> AnyElement {
     MaterialCard::new(format!("java-saved-skin-{index}"), CardVariant::Filled)
@@ -206,23 +226,22 @@ fn saved_skin_card(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(
-                            img(skin.path.clone())
+                        .child(match thumb {
+                            Some(frame) => img(ImageSource::Render(frame))
                                 .size_full()
-                                .object_fit(ObjectFit::Cover)
-                                .with_fallback(|| {
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(role_icon(
-                                            "person",
-                                            22.0,
-                                            ColorRole::ON_SURFACE_VARIANT,
-                                        ))
-                                        .into_any_element()
-                                }),
-                        ),
+                                .object_fit(ObjectFit::Contain)
+                                .into_any_element(),
+                            None => div()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(role_icon(
+                                    "person",
+                                    22.0,
+                                    ColorRole::ON_SURFACE_VARIANT,
+                                ))
+                                .into_any_element(),
+                        }),
                 )
                 .child(
                     m3_type(div(), TypeRole::LabelLarge)
@@ -501,10 +520,12 @@ impl JavaClientView {
         let saved_snapshot = self.skin_state.saved.clone();
         for (i, skin) in saved_snapshot.into_iter().enumerate() {
             let selected = selection == SkinSelection::Saved(i);
+            let thumb = self.skin_state.saved_frame(i);
             saved_row = saved_row.child(saved_skin_card(
                 i,
                 skin,
                 selected,
+                thumb,
                 view.clone(),
             ));
         }

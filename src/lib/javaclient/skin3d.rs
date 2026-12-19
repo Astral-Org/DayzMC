@@ -23,6 +23,11 @@ use super::skins::SkinPreset;
 pub(super) struct SkinTexture {
     pub width: u32,
     pub height: u32,
+    /// Texture texels per 64x64-skin pixel (1 for a 64x64 skin, 2 for a
+    /// 128x128 HD skin, …). UVs are always expressed in 64x64 skin pixels.
+    pub scale: f32,
+    /// Slim (3px) arm model, as used by Alex.
+    pub slim: bool,
     pub pixels: Vec<[u8; 4]>,
 }
 
@@ -31,57 +36,88 @@ impl SkinTexture {
         Self {
             width: 64,
             height: 64,
+            scale: 1.0,
+            slim: false,
             pixels: vec![[0, 0, 0, 0]; 64 * 64],
         }
     }
 
+    #[cfg(test)]
     #[inline]
     fn put(&mut self, x: u32, y: u32, rgba: [u8; 4]) {
-        if x < 64 && y < 64 {
-            self.pixels[(y * 64 + x) as usize] = rgba;
+        if x < self.width && y < self.height {
+            self.pixels[(y * self.width + x) as usize] = rgba;
         }
     }
 
+    /// Sample the texture inside one face rectangle. `u`/`v` are in 64x64
+    /// skin pixels; clamping to the rectangle stops neighbouring texture
+    /// regions bleeding into the edge of a face.
     #[inline]
-    fn sample(&self, u: f32, v: f32) -> [u8; 4] {
-        let x = (u.round() as i64).clamp(0, self.width as i64 - 1) as usize;
-        let y = (v.round() as i64).clamp(0, self.height as i64 - 1) as usize;
+    fn sample_rect(&self, u: f32, v: f32, rect: (u32, u32, u32, u32)) -> [u8; 4] {
+        let s = self.scale;
+        let (rx, ry, rw, rh) = rect;
+        let min_x = (rx as f32 * s) as i64;
+        let max_x = (((rx + rw) as f32 * s).ceil() as i64 - 1).max(min_x);
+        let min_y = (ry as f32 * s) as i64;
+        let max_y = (((ry + rh) as f32 * s).ceil() as i64 - 1).max(min_y);
+        let x = ((u * s).round() as i64)
+            .clamp(min_x, max_x)
+            .clamp(0, self.width as i64 - 1) as usize;
+        let y = ((v * s).round() as i64)
+            .clamp(min_y, max_y)
+            .clamp(0, self.height as i64 - 1) as usize;
         self.pixels[y * self.width as usize + x]
     }
 
-    /// Decode a skin PNG (64x64 or legacy 64x32). Legacy skins are upgraded
+    /// Decode a skin PNG. Accepts the standard 64x64 / legacy 64x32 layouts
+    /// and their HD multiples (128x128, 128x64, …). Legacy skins are upgraded
     /// by mirroring the right limbs into the left-limb slots.
     pub fn from_png(path: &Path) -> Option<Self> {
-        let img = image::ImageReader::open(path).ok()?.decode().ok()?;
-        let rgba = img.to_rgba8();
+        let bytes = std::fs::read(path).ok()?;
+        Self::decode(&bytes)
+    }
+
+    fn decode(bytes: &[u8]) -> Option<Self> {
+        let rgba = image::load_from_memory(bytes).ok()?.to_rgba8();
         let (w, h) = rgba.dimensions();
-        if w != 64 || !(h == 32 || h == 64) {
+        if w < 64 || w % 64 != 0 {
             return None;
         }
+        let s = w / 64;
+        if h != 32 * s && h != 64 * s {
+            return None;
+        }
+        let out_h = 64 * s;
         let mut tex = Self {
-            width: 64,
-            height: 64,
-            pixels: vec![[0, 0, 0, 0]; 64 * 64],
+            width: w,
+            height: out_h,
+            scale: s as f32,
+            slim: false,
+            pixels: vec![[0, 0, 0, 0]; (w * out_h) as usize],
         };
-        // Copy the shared top half (head + hat + body + right arm + right leg
-        // sit at identical coordinates in both layouts).
-        for y in 0..32u32 {
-            for x in 0..64u32 {
-                tex.pixels[(y * 64 + x) as usize] = rgba.get_pixel(x, y).0;
+        // The head + hat + body + right arm + right leg sit at identical
+        // coordinates in both layouts, so copy the shared top half as-is.
+        let copy_h = h.min(out_h);
+        for y in 0..copy_h {
+            for x in 0..w {
+                tex.pixels[(y * w + x) as usize] = rgba.get_pixel(x, y).0;
             }
         }
-        if h == 32 {
+        if h == 32 * s {
             // right arm faces: top, bottom, right, front, left, back
-            tex.mirror_limb(
+            tex.mirror_limb_scaled(
                 [(44, 16, 4, 4), (48, 16, 4, 4), (40, 20, 4, 12), (44, 20, 4, 12), (48, 20, 4, 12), (52, 20, 4, 12)],
                 // left arm faces
                 [(36, 48, 4, 4), (40, 48, 4, 4), (40, 52, 4, 12), (36, 52, 4, 12), (32, 52, 4, 12), (44, 52, 4, 12)],
+                s,
             );
-            tex.mirror_limb(
+            tex.mirror_limb_scaled(
                 // right leg faces
                 [(4, 16, 4, 4), (8, 16, 4, 4), (0, 20, 4, 12), (4, 20, 4, 12), (8, 20, 4, 12), (12, 20, 4, 12)],
                 // left leg faces
                 [(20, 48, 4, 4), (24, 48, 4, 4), (24, 52, 4, 12), (20, 52, 4, 12), (16, 52, 4, 12), (28, 52, 4, 12)],
+                s,
             );
         }
         Some(tex)
@@ -89,153 +125,50 @@ impl SkinTexture {
 
     /// Copy a right limb's six faces into the left limb's slots, each
     /// rectangle mirrored horizontally (the standard 64x32 -> 64x64 upgrade).
-    fn mirror_limb(
+    fn mirror_limb_scaled(
         &mut self,
         right: [(u32, u32, u32, u32); 6],
         left: [(u32, u32, u32, u32); 6],
+        s: u32,
     ) {
+        let stride = self.width as usize;
         for (src, dst) in right.iter().zip(left.iter()) {
             let (sx, sy, sw, sh) = *src;
             let (dx, dy, _, _) = *dst;
-            for row in 0..sh {
-                for col in 0..sw {
-                    let s = self.pixels[((sy + row) * 64 + sx + col) as usize];
-                    self.pixels[((dy + row) * 64 + dx + sw - 1 - col) as usize] = s;
+            let pw = sw * s;
+            let ph = sh * s;
+            for row in 0..ph {
+                for col in 0..pw {
+                    let src_x = (sx * s + col) as usize;
+                    let src_y = (sy * s + row) as usize;
+                    let dst_x = (dx * s + pw - 1 - col) as usize;
+                    let dst_y = (dy * s + row) as usize;
+                    let px = self.pixels[src_y * stride + src_x];
+                    self.pixels[dst_y * stride + dst_x] = px;
                 }
             }
         }
     }
 
-    /// Approximate a 64x64 skin built from a default preset palette, so the
-    /// stock avatars (Steve, Alex, …) render through the same 3D pipeline.
+    /// Load one of the embedded official Minecraft default skins.
     pub fn from_preset(p: &SkinPreset) -> Self {
-        let mut t = Self::blank_64();
-        let hair = hex(p.hair);
-        let skin = hex(p.skin);
-        let shirt = hex(p.shirt);
-        let pants = hex(p.pants);
-        let shoes = hex(p.shoes);
-        let iris = hex(0x252A56);
-        let white = [255, 255, 255, 255];
-        let mouth = [
-            (p.skin >> 16 & 0xFF).saturating_sub(40) as u8,
-            (p.skin >> 8 & 0xFF).saturating_sub(30) as u8,
-            (p.skin & 0xFF).saturating_sub(30) as u8,
-            255,
-        ];
-
-        // Head sides: hair band on top, skin below. All four sides.
-        for (x0, y0) in [(0u32, 8u32), (16, 8), (24, 8), (8, 8)] {
-            for y in 0..8u32 {
-                for x in 0..8u32 {
-                    let px = if y < 2 { hair } else { skin };
-                    t.put(x0 + x, y0 + y, px);
-                }
-            }
-        }
-        // Face details on the front rect (8,8).
-        t.put(8 + 1, 8 + 4, white);
-        t.put(8 + 2, 8 + 4, iris);
-        t.put(8 + 5, 8 + 4, iris);
-        t.put(8 + 6, 8 + 4, white);
-        t.put(8 + 3, 8 + 5, mouth);
-        t.put(8 + 4, 8 + 5, mouth);
-        t.put(8 + 3, 8 + 6, mouth);
-        t.put(8 + 4, 8 + 6, mouth);
-        // Head top = hair, bottom = skin.
-        for x in 0..8u32 {
-            for y in 0..8u32 {
-                t.put(8 + x, y, hair);
-                t.put(16 + x, y, skin);
-            }
-        }
-
-        // Body: shirt all faces, pants bottom face.
-        let fill = |t: &mut Self, x0: u32, y0: u32, w: u32, h: u32, px: [u8; 4]| {
-            for y in 0..h {
-                for x in 0..w {
-                    t.put(x0 + x, y0 + y, px);
-                }
-            }
+        let Some(file) = crate::lib::assets::EmbeddedAssets::get(p.asset) else {
+            return Self::blank_64();
         };
-        fill(&mut t, 20, 20, 8, 12, shirt); // front
-        fill(&mut t, 32, 20, 8, 12, shirt); // back
-        fill(&mut t, 16, 20, 4, 12, shirt); // right
-        fill(&mut t, 24, 20, 4, 12, shirt); // left
-        fill(&mut t, 20, 16, 8, 4, shirt); // top
-        fill(&mut t, 28, 16, 8, 4, pants); // bottom
-        // Accent stripe on the chest.
-        for x in 0..4u32 {
-            t.put(22 + x, 21, hex(p.accent));
+        match Self::decode(&file.data) {
+            Some(mut tex) => {
+                tex.slim = p.slim;
+                tex
+            }
+            None => Self::blank_64(),
         }
-
-        // Arms: short sleeve, skin below, hand on the bottom face.
-        let arm = |t: &mut Self, x0: u32, y0: u32| {
-            for y in 0..12u32 {
-                for x in 0..4u32 {
-                    let px = if y < 3 { shirt } else { skin };
-                    t.put(x0 + x, y0 + y, px);
-                }
-            }
-        };
-        arm(&mut t, 40, 20);
-        arm(&mut t, 44, 20);
-        arm(&mut t, 48, 20);
-        arm(&mut t, 52, 20);
-        arm(&mut t, 32, 52);
-        arm(&mut t, 36, 52);
-        arm(&mut t, 40, 52);
-        arm(&mut t, 44, 52);
-        for x in 0..4u32 {
-            for y in 0..4u32 {
-                t.put(44 + x, 16 + y, shirt); // right arm top
-                t.put(48 + x, 16 + y, skin); // right arm bottom (hand)
-                t.put(36 + x, 48 + y, shirt); // left arm top
-                t.put(40 + x, 48 + y, skin); // left arm bottom (hand)
-            }
-        }
-
-        // Legs: pants with shoes on the bottom rows and bottom face.
-        let leg = |t: &mut Self, x0: u32, y0: u32| {
-            for y in 0..12u32 {
-                for x in 0..4u32 {
-                    let px = if y >= 10 { shoes } else { pants };
-                    t.put(x0 + x, y0 + y, px);
-                }
-            }
-        };
-        leg(&mut t, 0, 20);
-        leg(&mut t, 4, 20);
-        leg(&mut t, 8, 20);
-        leg(&mut t, 12, 20);
-        leg(&mut t, 16, 52);
-        leg(&mut t, 20, 52);
-        leg(&mut t, 24, 52);
-        leg(&mut t, 28, 52);
-        for x in 0..4u32 {
-            for y in 0..4u32 {
-                t.put(4 + x, 16 + y, pants); // right leg top
-                t.put(8 + x, 16 + y, shoes); // right leg bottom
-                t.put(20 + x, 48 + y, pants); // left leg top
-                t.put(24 + x, 48 + y, shoes); // left leg bottom
-            }
-        }
-        t
     }
-}
-
-fn hex(c: u32) -> [u8; 4] {
-    [
-        ((c >> 16) & 0xFF) as u8,
-        ((c >> 8) & 0xFF) as u8,
-        (c & 0xFF) as u8,
-        255,
-    ]
 }
 
 // ─── Player model ───────────────────────────────────────────────────────────
 
 /// Where a face's texture rectangle sits on the 64x64 skin.
+#[derive(Clone, Copy)]
 struct FaceUv {
     x: u32,
     y: u32,
@@ -243,6 +176,7 @@ struct FaceUv {
     h: u32,
 }
 
+#[derive(Clone, Copy)]
 struct BoxDef {
     /// Corner (min) in player units, Y up, player faces +Z.
     origin: [f32; 3],
@@ -309,6 +243,30 @@ const PLAYER_BOXES: [BoxDef; 12] = [
     ]},
 ];
 
+/// The same player boxes with slim (3px) arms when the skin uses the slim
+/// model. Only the four arm boxes (base + sleeve overlay, right + left)
+/// differ; the texture layout keeps 4px-deep side faces.
+fn player_boxes(slim: bool) -> [BoxDef; 12] {
+    let mut boxes = PLAYER_BOXES;
+    if slim {
+        // Right arm (attached at x = -4, extends to -7).
+        boxes[4] = BoxDef { origin: [-7.0, 12.0, -2.0], size: [3.0, 12.0, 4.0], inflate: 0.0, uv: [
+            uv(40, 20, 4, 12), uv(47, 20, 4, 12), uv(44, 16, 3, 4), uv(47, 16, 3, 4), uv(44, 20, 3, 12), uv(51, 20, 3, 12),
+        ]};
+        boxes[5] = BoxDef { origin: [-7.0, 12.0, -2.0], size: [3.0, 12.0, 4.0], inflate: 0.25, uv: [
+            uv(40, 36, 4, 12), uv(47, 36, 4, 12), uv(44, 32, 3, 4), uv(47, 32, 3, 4), uv(44, 36, 3, 12), uv(51, 36, 3, 12),
+        ]};
+        // Left arm (attached at x = 4, extends to 7).
+        boxes[6] = BoxDef { origin: [4.0, 12.0, -2.0], size: [3.0, 12.0, 4.0], inflate: 0.0, uv: [
+            uv(32, 52, 4, 12), uv(39, 52, 4, 12), uv(36, 48, 3, 4), uv(39, 48, 3, 4), uv(36, 52, 3, 12), uv(43, 52, 3, 12),
+        ]};
+        boxes[7] = BoxDef { origin: [4.0, 12.0, -2.0], size: [3.0, 12.0, 4.0], inflate: 0.25, uv: [
+            uv(48, 52, 4, 12), uv(55, 52, 4, 12), uv(52, 48, 3, 4), uv(55, 48, 3, 4), uv(52, 52, 3, 12), uv(59, 52, 3, 12),
+        ]};
+    }
+    boxes
+}
+
 // ─── Renderer ───────────────────────────────────────────────────────────────
 
 /// How far the virtual camera sits from the model, in player units.
@@ -349,6 +307,8 @@ const LIGHT: Vec3 = Vec3 {
 struct ScreenFace {
     pts: [(f32, f32, f32); 4],
     uvs: [(f32, f32); 4],
+    /// Source texture rectangle in 64x64 skin pixels.
+    rect: (u32, u32, u32, u32),
     depth: f32,
     shade: f32,
 }
@@ -378,14 +338,44 @@ pub(super) fn render_player_sized(
     out_w: u32,
     out_h: u32,
 ) -> Arc<RenderImage> {
+    let boxes = player_boxes(skin.slim);
+    let unit_px = zoom * (out_h as f32) / 40.0;
+    render_boxes(skin, &boxes, yaw_deg, pitch_deg, unit_px, 16.0, out_w, out_h)
+}
+
+/// Head-and-hat-only render, used for the saved-skin card thumbnails so
+/// they show the player's face instead of a crop of the raw texture sheet.
+pub(super) fn render_head(
+    skin: &SkinTexture,
+    yaw_deg: f32,
+    pitch_deg: f32,
+    out_w: u32,
+    out_h: u32,
+) -> Arc<RenderImage> {
+    let boxes = player_boxes(skin.slim);
+    let unit_px = (out_h as f32) / 12.0;
+    render_boxes(skin, &boxes[..2], yaw_deg, pitch_deg, unit_px, 28.0, out_w, out_h)
+}
+
+fn render_boxes(
+    skin: &SkinTexture,
+    boxes: &[BoxDef],
+    yaw_deg: f32,
+    pitch_deg: f32,
+    unit_px: f32,
+    center_y: f32,
+    out_w: u32,
+    out_h: u32,
+) -> Arc<RenderImage> {
     let yaw = yaw_deg.to_radians();
     let pitch = pitch_deg.to_radians();
     let (syaw, cyaw) = yaw.sin_cos();
     let (spitch, cpitch) = pitch.sin_cos();
 
-    // Camera-space transform of a world point (model centred on 0,16,0).
+    // Camera-space transform of a world point (model centred on
+    // `center_y`). The camera sits at +Z looking toward the model.
     let to_camera = |p: [f32; 3]| -> [f32; 3] {
-        let (x, y, z) = (p[0], p[1] - 16.0, p[2]);
+        let (x, y, z) = (p[0], p[1] - center_y, p[2]);
         let x1 = x * cyaw + z * syaw;
         let z1 = -x * syaw + z * cyaw;
         let y2 = y * cpitch - z1 * spitch;
@@ -402,12 +392,12 @@ pub(super) fn render_player_sized(
         [x1, y2, z2]
     };
 
-    let unit_px = zoom * (out_h as f32) / 40.0;
     let focal = unit_px * CAMERA_DISTANCE;
     let cx = out_w as f32 * 0.5;
     let cy = out_h as f32 * 0.5;
     let project = |p: [f32; 3]| -> (f32, f32, f32) {
-        let denom = (p[2] + CAMERA_DISTANCE).max(1.0);
+        // Depth from the camera (at +Z): closer points divide by less.
+        let denom = (CAMERA_DISTANCE - p[2]).max(1.0);
         (cx + focal * p[0] / denom, cy - focal * p[1] / denom, p[2])
     };
 
@@ -416,18 +406,20 @@ pub(super) fn render_player_sized(
     // Corner indexing: 0 (x0,y0,z0) 1 (x1,y0,z0) 2 (x1,y1,z0) 3 (x0,y1,z0)
     //                  4 (x0,y0,z1) 5 (x1,y0,z1) 6 (x1,y1,z1) 7 (x0,y1,z1)
     const FACES: [[(usize, f32, f32); 4]; 6] = [
-        // right (x-): u runs from the back edge to the front edge
-        [(0, 0.0, 0.0), (4, 1.0, 0.0), (7, 1.0, 1.0), (3, 0.0, 1.0)],
+        // right (x-): u runs from the back edge to the front edge; v is 0
+        // at the top of the part and 1 at the bottom (textures are stored
+        // top-down, so the old mapping rendered every side face upside down).
+        [(0, 0.0, 1.0), (4, 1.0, 1.0), (7, 1.0, 0.0), (3, 0.0, 0.0)],
         // left (x+): u runs from the front edge to the back edge
-        [(5, 0.0, 0.0), (1, 1.0, 0.0), (2, 1.0, 1.0), (6, 0.0, 1.0)],
+        [(5, 0.0, 1.0), (1, 1.0, 1.0), (2, 1.0, 0.0), (6, 0.0, 0.0)],
         // top (y+): u along +x, v along +z
         [(3, 0.0, 0.0), (2, 1.0, 0.0), (6, 1.0, 1.0), (7, 0.0, 1.0)],
         // bottom (y-): u along +x, v along -z
         [(4, 0.0, 0.0), (5, 1.0, 0.0), (1, 1.0, 1.0), (0, 0.0, 1.0)],
         // front (z+): u along +x, v down
-        [(4, 0.0, 0.0), (5, 1.0, 0.0), (6, 1.0, 1.0), (7, 0.0, 1.0)],
+        [(4, 0.0, 1.0), (5, 1.0, 1.0), (6, 1.0, 0.0), (7, 0.0, 0.0)],
         // back (z-): u along -x, v down
-        [(1, 0.0, 0.0), (0, 1.0, 0.0), (3, 1.0, 1.0), (2, 0.0, 1.0)],
+        [(1, 0.0, 1.0), (0, 1.0, 1.0), (3, 1.0, 0.0), (2, 0.0, 0.0)],
     ];
     // World-space outward normals matching the face order above.
     const NORMALS: [[f32; 3]; 6] = [
@@ -439,9 +431,9 @@ pub(super) fn render_player_sized(
         [0.0, 0.0, -1.0],
     ];
 
-    let mut faces: Vec<ScreenFace> = Vec::with_capacity(PLAYER_BOXES.len() * 6);
+    let mut faces: Vec<ScreenFace> = Vec::with_capacity(boxes.len() * 6);
 
-    for b in PLAYER_BOXES.iter() {
+    for b in boxes.iter() {
         let inf = b.inflate;
         let (x0, y0, z0) = (b.origin[0] - inf, b.origin[1] - inf, b.origin[2] - inf);
         let (x1, y1, z1) = (
@@ -473,14 +465,14 @@ pub(super) fn render_player_sized(
                 z: rotate_dir(NORMALS[fi])[2],
             }
             .normalized();
-            // View direction: from the camera toward the face center.
-            let view = Vec3 {
-                x: center[0],
-                y: center[1],
-                z: center[2] + CAMERA_DISTANCE,
+            // Vector from the face centre toward the camera (at +Z).
+            let to_camera_dir = Vec3 {
+                x: -center[0],
+                y: -center[1],
+                z: CAMERA_DISTANCE - center[2],
             }
             .normalized();
-            if n.dot(view) <= 0.0 {
+            if n.dot(to_camera_dir) <= 0.0 {
                 continue; // backface
             }
             let shade = 0.45 + 0.55 * n.dot(LIGHT).max(0.0);
@@ -501,16 +493,18 @@ pub(super) fn render_player_sized(
             faces.push(ScreenFace {
                 pts,
                 uvs,
+                rect: (fuv.x, fuv.y, fuv.w, fuv.h),
                 depth: depth / 4.0,
                 shade,
             });
         }
     }
 
-    // Painter's algorithm: far faces first.
+    // Painter's algorithm: far faces first (the camera is at +Z, so a
+    // larger depth is nearer).
     faces.sort_by(|a, b| {
-        b.depth
-            .partial_cmp(&a.depth)
+        a.depth
+            .partial_cmp(&b.depth)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
 
@@ -561,15 +555,18 @@ fn raster_triangle(
             }
             let u = w0 * f.uvs[a].0 + w1 * f.uvs[b].0 + w2 * f.uvs[c].0;
             let v = w0 * f.uvs[a].1 + w1 * f.uvs[b].1 + w2 * f.uvs[c].1;
-            let texel = skin.sample(u, v);
+            let texel = skin.sample_rect(u, v, f.rect);
             if texel[3] < 8 {
                 continue;
             }
             let shade = f.shade;
+            // GPUI's RenderImage stores processed pixels as BGRA (the asset
+            // decoder swaps R/B too). Writing RGBA here made every skin
+            // preview display with red and blue swapped.
             let out = [
-                (texel[0] as f32 * shade) as u8,
-                (texel[1] as f32 * shade) as u8,
                 (texel[2] as f32 * shade) as u8,
+                (texel[1] as f32 * shade) as u8,
+                (texel[0] as f32 * shade) as u8,
                 texel[3],
             ];
             buffer[(py as u32 * buf_w + px as u32) as usize] = out;
@@ -581,7 +578,7 @@ fn raster_triangle(
 mod tests {
     // NOTE: no `use super::*` here — it would import gpui-kit's custom
     // `test` attribute macro, which then shadows the built-in #[test].
-    use super::{SkinTexture, RENDER_H, RENDER_W, render_player};
+    use super::{render_head, render_player, SkinTexture, RENDER_H, RENDER_W};
     use crate::lib::javaclient::skins::SKIN_PRESETS;
 
     #[test]
@@ -618,11 +615,83 @@ mod tests {
         }
         let right = [(4u32, 16u32, 4u32, 4u32), (8, 16, 4, 4), (0, 20, 4, 12), (4, 20, 4, 12), (8, 20, 4, 12), (12, 20, 4, 12)];
         let left = [(20u32, 48u32, 4u32, 4u32), (24, 48, 4, 4), (24, 52, 4, 12), (20, 52, 4, 12), (16, 52, 4, 12), (28, 52, 4, 12)];
-        t.mirror_limb(right, left);
+        t.mirror_limb_scaled(right, left, 1);
         // Left-leg front face now holds the mirrored color.
         assert_eq!(
             t.pixels[(52 * 64 + 20) as usize],
             [200, 10, 10, 255]
         );
+    }
+
+    #[test]
+    fn all_official_default_skins_decode_and_render() {
+        for preset in SKIN_PRESETS.iter() {
+            let tex = SkinTexture::from_preset(preset);
+            assert_eq!(
+                (tex.width, tex.height),
+                (64, 64),
+                "{}: embedded texture missing or wrong size",
+                preset.name
+            );
+            // A real player skin paints the whole base layer (~1632 texels).
+            let opaque_texels = tex.pixels.iter().filter(|p| p[3] > 200).count();
+            assert!(
+                opaque_texels > 1500,
+                "{}: only {opaque_texels} opaque texture pixels",
+                preset.name
+            );
+            let frame = render_player(&tex, 18.0, 6.0, 1.0);
+            let bytes = frame.as_bytes(0).expect("frame data");
+            let opaque = bytes.chunks(4).filter(|c| c[3] > 200).count();
+            let ratio = opaque as f32 / (RENDER_W * RENDER_H) as f32;
+            assert!(
+                ratio > 0.2 && ratio < 0.9,
+                "{}: unexpected coverage {ratio}",
+                preset.name
+            );
+        }
+    }
+
+    #[test]
+    fn head_thumbnail_renders() {
+        let tex = SkinTexture::from_preset(&SKIN_PRESETS[1]); // Alex (slim)
+        let frame = render_head(&tex, 22.0, 4.0, 72, 72);
+        let size = frame.size(0);
+        assert_eq!((size.width.0 as u32, size.height.0 as u32), (72, 72));
+        let bytes = frame.as_bytes(0).expect("frame data");
+        let opaque = bytes.chunks(4).filter(|c| c[3] > 200).count();
+        assert!(opaque > 500, "head render too empty: {opaque}");
+    }
+
+    /// Visual check helper: writes rendered PNGs to the temp folder so the
+    /// skins can be inspected by eye (`cargo test dump_default_skin_previews
+    /// -- --ignored`).
+    #[test]
+    #[ignore]
+    fn dump_default_skin_previews() {
+        let dir = std::env::temp_dir().join("folamc-skin-previews");
+        std::fs::create_dir_all(&dir).unwrap();
+        for preset in SKIN_PRESETS.iter() {
+            let tex = SkinTexture::from_preset(preset);
+            let slug = preset.name.to_lowercase();
+            let frame = render_player(&tex, 18.0, 6.0, 1.0);
+            save_bgra_png(&frame, &dir.join(format!("{slug}.png")), RENDER_W, RENDER_H);
+            let head = render_head(&tex, 22.0, 4.0, 144, 144);
+            save_bgra_png(&head, &dir.join(format!("{slug}-head.png")), 144, 144);
+        }
+    }
+
+    fn save_bgra_png(
+        frame: &std::sync::Arc<gpui_kit::RenderImage>,
+        path: &std::path::Path,
+        w: u32,
+        h: u32,
+    ) {
+        let bytes = frame.as_bytes(0).expect("frame data");
+        let mut rgba = Vec::with_capacity(bytes.len());
+        for px in bytes.chunks_exact(4) {
+            rgba.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+        }
+        image::save_buffer(path, &rgba, w, h, image::ExtendedColorType::Rgba8).unwrap();
     }
 }
