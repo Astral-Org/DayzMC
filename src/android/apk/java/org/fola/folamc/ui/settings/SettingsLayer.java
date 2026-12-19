@@ -208,12 +208,13 @@ public final class SettingsLayer extends FrameLayout {
             if (!(child instanceof LinearLayout) || child.getTag() == null) {
                 continue;
             }
+            LinearLayout row = (LinearLayout) child;
             int index = ((Integer) child.getTag()).intValue();
             boolean active = index == section;
-            child.setBackground(active
+            row.setBackground(active
                     ? Ui.rounded(activity, theme.secondaryContainer, Ui.R_ROW)
                     : Ui.ripple(activity, theme.surfaceLow, Ui.R_ROW));
-            LinearLayout texts = (LinearLayout) child.getChildAt(1);
+            LinearLayout texts = (LinearLayout) row.getChildAt(1);
             TextView label = (TextView) texts.getChildAt(0);
             label.setTextColor(active ? theme.onSecondaryContainer : theme.onBackground);
             label.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT, Typeface.BOLD);
