@@ -765,7 +765,44 @@ impl JavaClientView {
         } else {
             view.start_fetch(cx);
         }
+        // The client's landing page is now the visible screen.
+        view.sync_discord_presence();
         view
+    }
+
+    /// The visible Java-client screen as a Discord Rich Presence activity.
+    /// The Settings page wins over the tab underneath it while it is open.
+    fn presence_activity(&self) -> crate::launcher::discord::Activity {
+        use crate::launcher::discord::Activity;
+        if self.settings.open {
+            let section = self.settings.section.min(settings::SECTION_MAX);
+            let label = settings::SETTINGS_NAV_GROUPS
+                .iter()
+                .flat_map(|(_, items)| items.iter())
+                .find(|item| item.0 == section)
+                .map(|item| item.1)
+                .unwrap_or("Settings");
+            return Activity::settings(label);
+        }
+        match self.selected_nav {
+            0 => Activity::home(),
+            1 => {
+                let tab = DISCOVER_TABS
+                    .get(self.discover_tab)
+                    .map(|(name, _)| *name)
+                    .unwrap_or("Catalog");
+                Activity::discover(tab, self.discover_source.label())
+            }
+            2 => Activity::skins(),
+            3 => Activity::gallery(),
+            _ => Activity::servers(),
+        }
+    }
+
+    /// Publish the current screen to Discord Rich Presence. The worker drops
+    /// it while the Settings ▸ Advanced features switch is off.
+    pub(crate) fn sync_discord_presence(&self) {
+        crate::launcher::discord::set_activity(self.presence_activity());
     }
 
     fn go_to_mode_select(&mut self, cx: &mut Context<Self>) {
@@ -821,6 +858,7 @@ impl JavaClientView {
             let now = self.now_ms();
             self.note_content_changed(now);
         }
+        self.sync_discord_presence();
         cx.notify();
     }
 

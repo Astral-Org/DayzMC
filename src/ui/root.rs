@@ -84,6 +84,7 @@ impl RootView {
             let parent = cx.entity().downgrade();
             self.mode_select = Some(cx.new(|cx| ModeSelectView::new(parent, cx)));
         }
+        crate::launcher::discord::set_activity(crate::launcher::discord::Activity::mode_select());
         cx.notify();
     }
 
@@ -92,6 +93,7 @@ impl RootView {
         if self.transitioning || self.screen == RootScreen::Login {
             return;
         }
+        crate::launcher::discord::set_activity(crate::launcher::discord::Activity::login());
         self.prev_screen = self.screen;
         self.screen = RootScreen::Login;
         self.transitioning = true;
@@ -125,8 +127,19 @@ impl RootView {
         if self.java_client.is_none() {
             let parent = cx.entity().downgrade();
             self.java_client = Some(cx.new(|cx| JavaClientView::new(parent, cx)));
+        } else if let Some(java_client) = self.java_client.clone() {
+            // Already created (returning from Select Mode): put its current
+            // screen back on Discord.
+            java_client.update(cx, |view, _cx| view.sync_discord_presence());
         }
         cx.notify();
+    }
+}
+
+impl Drop for RootView {
+    fn drop(&mut self) {
+        // Clear the Discord card instead of waiting for the pipe to die.
+        crate::launcher::discord::shutdown();
     }
 }
 

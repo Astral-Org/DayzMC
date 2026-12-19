@@ -625,7 +625,7 @@ impl Default for BehaviorSettings {
 }
 
 /// Advanced features: power-user switches.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct AdvancedSettings {
     /// Work offline: start with only the cached catalog data, no network
     /// fetches until the user asks for them.
@@ -634,6 +634,31 @@ pub struct AdvancedSettings {
     pub verbose_logging: bool,
     /// The game version picker opens with Snapshots visible too.
     pub show_snapshots_default: bool,
+    /// Discord Rich Presence: show the launcher's current screen on the
+    /// user's Discord profile (Settings ▸ Advanced features switch; applied
+    /// live). Defaults to on for settings files written before it existed.
+    #[serde(default = "default_true")]
+    pub discord_rich_presence: bool,
+    /// Discord application ID used for Rich Presence ("" = use the launcher's
+    /// built-in default / `FOLAMC_DISCORD_CLIENT_ID`).
+    #[serde(default)]
+    pub discord_client_id: String,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for AdvancedSettings {
+    fn default() -> Self {
+        Self {
+            work_offline: false,
+            verbose_logging: false,
+            show_snapshots_default: false,
+            discord_rich_presence: true,
+            discord_client_id: String::new(),
+        }
+    }
 }
 
 /// Java engine launch options (read by the Java launch pipeline).

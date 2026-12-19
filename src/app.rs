@@ -1,9 +1,6 @@
 use anyhow::Result;
 use gpui_kit::*;
-use gpui_kit_material::{
-    color::themes::{Contrast, ThemeId, ThemeMode},
-    theme,
-};
+use gpui_kit_material::theme;
 
 use crate::lib::javaclient::settings::theme_scheme_of;
 use crate::launcher::data;
@@ -26,13 +23,18 @@ pub fn run() -> Result<()> {
 
             // Initialize the theme from the persisted Appearance settings
             // (Settings ▸ Appearance can retarget it live afterwards).
-            let scheme = data::load_settings()
-                .ok()
-                .map(|s| theme_scheme_of(&s))
-                .unwrap_or_else(|| {
-                    ThemeId::Baseline.scheme(ThemeMode::Dark, Contrast::Standard)
-                });
+            let stored = data::load_settings().unwrap_or_default();
+            let scheme = theme_scheme_of(&stored);
             theme::init_component_theme(scheme, 1.0, cx);
+
+            // Discord Rich Presence: apply the persisted switch + application
+            // ID, then publish the first screen (RootView keeps it in sync
+            // with every later screen change).
+            crate::launcher::discord::configure(
+                stored.advanced.discord_rich_presence,
+                &stored.advanced.discord_client_id,
+            );
+            crate::launcher::discord::set_activity(crate::launcher::discord::Activity::login());
 
             // QoL: "Press N to quick create an instance" (Java client Home).
             // Active only in the JavaClient context, never while typing in an

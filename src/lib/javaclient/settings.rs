@@ -251,6 +251,8 @@ pub(super) struct SettingsState {
     /// Text inputs, created lazily and re-seeded from settings.json each
     /// time the page opens.
     pub java_path_input: Option<Entity<InputState>>,
+    /// Discord application ID (Advanced features ▸ Discord Rich Presence).
+    pub discord_client_id_input: Option<Entity<InputState>>,
     pub args_input: Option<Entity<InputState>>,
     pub wrapper_input: Option<Entity<InputState>>,
     pub plugins_input: Option<Entity<InputState>>,
@@ -290,6 +292,7 @@ impl SettingsState {
             repairing: false,
             status: None,
             java_path_input: None,
+            discord_client_id_input: None,
             args_input: None,
             wrapper_input: None,
             plugins_input: None,
@@ -313,6 +316,7 @@ impl SettingsState {
     /// the freshly loaded settings (called every time the page opens).
     pub(super) fn reset_live_controls(&mut self) {
         self.java_path_input = None;
+        self.discord_client_id_input = None;
         self.args_input = None;
         self.wrapper_input = None;
         self.plugins_input = None;
@@ -377,11 +381,13 @@ impl JavaClientView {
             self.start_jar_scan(cx);
         }
         self.note_content_changed(now);
+        self.sync_discord_presence();
         cx.notify();
     }
 
     pub(super) fn close_settings(&mut self, cx: &mut Context<Self>) {
         self.settings.open = false;
+        self.sync_discord_presence();
         cx.notify();
     }
 
@@ -402,6 +408,7 @@ impl JavaClientView {
                 self.start_jar_scan(cx);
             }
         }
+        self.sync_discord_presence();
         cx.notify();
     }
 
@@ -866,7 +873,7 @@ impl JavaClientView {
             SECTION_ACCOUNT => self.render_settings_account(cx),
             SECTION_APPEARANCE => self.render_settings_appearance(cx),
             SECTION_LAUNCH => self.render_settings_launch(cx),
-            SECTION_ADVANCED => self.render_settings_advanced(cx),
+            SECTION_ADVANCED => self.render_settings_advanced(window, cx),
             SECTION_RESOURCES => self.render_settings_resources(cx),
             SECTION_JAVA_INSTALL => self.render_settings_java_install(window, cx),
             SECTION_MINECRAFT => self.render_settings_minecraft_install(cx),
@@ -1317,7 +1324,28 @@ impl JavaClientView {
 
     // ── Section: Advanced features ──────────────────────────────────────────
 
-    fn render_settings_advanced(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_settings_advanced(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        // Discord Rich Presence: the switch flips the live worker on/off and
+        // the optional application ID field (empty = built-in FolaMC app)
+        // reconnects with the new client ID.
+        let seed_client_id = self.settings.data.advanced.discord_client_id.clone();
+        let discord_id_input = Self::ensure_settings_input(
+            &mut self.settings.discord_client_id_input,
+            window,
+            cx,
+            "Custom application ID (leave empty for the built-in one)",
+            seed_client_id,
+            |this, value, cx| {
+                this.settings.data.advanced.discord_client_id = value.clone();
+                crate::launcher::discord::set_client_id(&value);
+                this.save_settings_now(cx);
+            },
+        );
+
         let body = div()
             .flex()
             .flex_col()
@@ -1359,7 +1387,45 @@ impl JavaClientView {
                     this.dialogs.version_choices_dirty = true;
                     this.save_settings_status("Version picker default saved.", cx);
                 },
-            ));
+            ))
+            .child(MaterialDivider::new("java-set-discord-divider"))
+            .child(switch_row(
+                cx,
+                "java-set-discord-rpc",
+                "Discord Rich Presence",
+                "Show the launcher's current screen on your Discord profile (needs the Discord desktop app).",
+                self.settings.data.advanced.discord_rich_presence,
+                |this, on, _window, cx| {
+                    this.settings.data.advanced.discord_rich_presence = *on;
+                    crate::launcher::discord::set_enabled(*on);
+                    this.save_settings_status(
+                        if *on {
+                            "Discord Rich Presence enabled."
+                        } else {
+                            "Discord Rich Presence disabled."
+                        },
+                        cx,
+                    );
+                },
+            ))
+            .child(
+                m3_type(div(), TypeRole::LabelLarge)
+                    .text_color(color(ColorRole::ON_SURFACE))
+                    .child("Custom Discord application ID (optional)"),
+            )
+            .child(
+                TextField::new("java-set-discord-client-id", &discord_id_input)
+                    .w_full()
+                    .variant(TextFieldVariant::Outlined)
+                    .shape(TextFieldShape::Rounded),
+            )
+            .child(
+                m3_type(div(), TypeRole::BodySmall)
+                    .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                    .child(
+                        "Leave empty to use FolaMC's built-in Discord application. To show your own application's name instead, create one at discord.com/developers/applications and paste its Application ID here.",
+                    ),
+            );
 
         block_card(
             "java-set-advanced-block",
