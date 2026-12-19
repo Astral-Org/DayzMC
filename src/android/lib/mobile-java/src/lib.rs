@@ -1,7 +1,8 @@
 //! DayzMC mobile Java engine — runs the JVM (Minecraft: Java Edition) on
 //! Android devices.
 //!
-//! Plan: `dplan/2026-12-17-mobile-java-engine.md`. Scaffold status: P0.
+//! Plan: `dplan/2026-12-17-mobile-java-engine.md`. Engine scaffold: P0;
+//! launcher bridge (29-2): P1.
 //!
 //! The crate models the whole mobile-Java pipeline so the desktop launcher
 //! and the Android shell can share it:
@@ -15,15 +16,21 @@
 //! 5. [`render`] — the graphics translation backend (gl4es / ANGLE / Zink);
 //! 6. [`input`] — touch/key/gamepad events and virtual control profiles;
 //! 7. [`jni`] — the two exported entry points the Android shell actually
-//!    calls (`org.fola.folamc.Engine`), plus the probe report they serve.
+//!    calls (`org.fola.folamc.Engine`), plus the probe report they serve;
+//! 8. [`launcher_jni`] — the launcher surface (`org.fola.folamc.Launcher`):
+//!    settings, accounts, auth, instances and the catalog, served from the
+//!    shared `launcher-core` crate over JSON.
 //!
-//! P0 is a pure model crate (no I/O, no FFI): every type here is the
-//! contract the P1–P5 implementations must satisfy.
+//! P0 was a pure model crate (no I/O, no FFI). P1 keeps the engine model
+//! and adds the launcher bridge: `launcher-core` brings reqwest/tokio
+//! (rustls) so the Android app runs exactly the same launcher code as
+//! the desktop.
 
 pub mod bridge;
 pub mod catalog;
 pub mod input;
 pub mod jni;
+pub mod launcher_jni;
 pub mod provision;
 pub mod render;
 pub mod runtime;

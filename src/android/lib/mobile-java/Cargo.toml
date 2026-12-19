@@ -7,10 +7,11 @@ license = "GPL-3.0-or-later"
 description = "DayzMC mobile Java engine: run the JVM (Minecraft: Java Edition) on Android"
 publish = false
 
-# Intentionally zero-dependency at P0: the crate models the engine pipeline
-# (catalog, provisioning, runtime spec, JNI bridge, input, renderers) so it
-# compiles everywhere — desktop CI and the Android NDK build — before the
-# `jni`/`reqwest` dependences arrive with P1/P2.
+# P0 was zero-dependency on purpose: the crate modeled the engine pipeline
+# so it compiled everywhere before the real I/O arrived. P1 opens the
+# first dependency: `launcher-core` — the exact launcher logic the desktop
+# app uses (settings, accounts, auth, instances, catalog) — served to the
+# Android UI through the JSON/JNI bridge in `src/launcher_jni.rs`.
 
 [lib]
 path = "src/lib.rs"
@@ -21,6 +22,14 @@ path = "src/lib.rs"
 # — it needs an NDK clang to link against bionic, so it is NOT a default
 # crate-type (the default build must stay Rust-only, no NDK).
 crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+launcher-core = { path = "../../../lib/launcher-core" }
+# Bridge types only: the JSON envelope + the blocking device-code runtime.
+anyhow = "1"
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "time"] }
+uuid = { version = "1", features = ["v4"] }
 
 # Standalone crate: it is NOT part of the launcher's workspace (the root
 # Cargo.toml also excludes it) — it builds on its own, including under the
