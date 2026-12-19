@@ -22,8 +22,9 @@
 //! `client_id`: FolaMC ships with its built-in application ID in
 //! [`DEFAULT_CLIENT_ID`], which Settings ▸ Advanced features or the
 //! `FOLAMC_DISCORD_CLIENT_ID` environment variable can override. The large
-//! image uses the asset key [`LARGE_IMAGE_KEY`] (`folamc`) — uploaded under
-//! that name in the application's Rich Presence → Art Assets page.
+//! image is [`LARGE_IMAGE_URL`] — the logo committed at
+//! `assets/drp_logo.png`, which Discord's media proxy fetches from its public
+//! GitHub raw URL (no uploaded application asset needed).
 //!
 //! Only the Discord **desktop** app exposes IPC (the browser client does
 //! not). When Discord is not running the worker retries quietly with backoff
@@ -46,8 +47,13 @@ pub const DEFAULT_CLIENT_ID: &str = "1583512528133300356";
 /// Environment override for the Application ID (useful for development).
 pub const CLIENT_ID_ENV: &str = "FOLAMC_DISCORD_CLIENT_ID";
 
-/// Rich Presence asset key of the large image (uploaded in the Discord app).
-pub const LARGE_IMAGE_KEY: &str = "folamc";
+/// Rich Presence large image: the FolaMC logo at `assets/drp_logo.png`,
+/// loaded from its public GitHub raw URL. Discord's media proxy accepts
+/// external image URLs directly in `assets.large_image`, so the card shows
+/// the logo without uploading it in the Discord developer portal. Keep that
+/// file committed and pushed on `main` (or point this at the new URL).
+pub const LARGE_IMAGE_URL: &str =
+    "https://raw.githubusercontent.com/Fola-Org/FolaMC/main/assets/drp_logo.png";
 const LARGE_IMAGE_TEXT: &str = "FolaMC Launcher";
 const DISCORD_BUTTON_LABEL: &str = "Join the FolaMC Discord";
 const DISCORD_BUTTON_URL: &str = "https://discord.gg/VKNT9GPxPr";
@@ -696,7 +702,7 @@ fn activity_json(activity: &Activity) -> Value {
     obj.insert(
         "assets".into(),
         json!({
-            "large_image": LARGE_IMAGE_KEY,
+            "large_image": LARGE_IMAGE_URL,
             "large_text": LARGE_IMAGE_TEXT,
         }),
     );
@@ -859,7 +865,7 @@ mod tests {
         let json = activity_json(&Activity::discover("Modpacks", "Modrinth"));
         assert_eq!(json["details"], "Browsing Modpacks");
         assert_eq!(json["state"], "Discover · Modrinth");
-        assert_eq!(json["assets"]["large_image"], LARGE_IMAGE_KEY);
+        assert_eq!(json["assets"]["large_image"], LARGE_IMAGE_URL);
         assert_eq!(json["buttons"][0]["url"], DISCORD_BUTTON_URL);
         assert!(json["timestamps"]["start"].as_u64().is_some());
     }

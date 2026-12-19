@@ -153,16 +153,18 @@ screen, elapsed time and a button to the FolaMC Discord). It is controlled by
 needs the Discord **desktop** app running.
 
 It works out of the box using FolaMC's built-in Discord application, which
-supplies the "Playing …" title and owns the `folamc` large-image art asset.
-No setup is required.
+supplies the "Playing …" title. The card's large logo is
+`assets/drp_logo.png`, loaded by Discord's media proxy from its public GitHub
+raw URL (`LARGE_IMAGE_URL` in `src/launcher/discord.rs`), so that file must
+stay committed and pushed on `main`. No portal setup is required.
 
 Advanced users can point the card at their own Discord application instead
 by entering its **Application ID** under **Settings ▸ Advanced features ▸
 Custom Discord application ID** (or launching with
 `FOLAMC_DISCORD_CLIENT_ID=<id>`). Create one at
 <https://discord.com/developers/applications>; the card then shows under that
-application's name, so upload the logo under **Rich Presence ▸ Art Assets** as
-`folamc` there. Leaving the field empty keeps the built-in application.
+application's name (the logo URL is unaffected). Leaving the field empty
+keeps the built-in application.
 
 Developers can also change the baked-in default `DEFAULT_CLIENT_ID` in
 [`src/launcher/discord.rs`](src/launcher/discord.rs).
