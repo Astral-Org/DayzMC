@@ -448,7 +448,10 @@ pub fn repair_folders() -> String {
 /// `Launcher.javaRuntimeInfo()` — a mobile note: on Android the JVM is
 /// provisioned by the mobile engine, not probed from PATH like desktop.
 pub fn java_runtime_info() -> String {
-    match deps::find_java_runtime() {
+    let data_dir = data::data_dir()
+        .map(|d| d.display().to_string())
+        .unwrap_or_default();
+    let runtime = match deps::find_java_runtime() {
         Some(path) => match deps::probe_java_version(&path) {
             Some(v) => json!({
                 "found": true,
@@ -472,7 +475,32 @@ pub fn java_runtime_info() -> String {
             "mobile_note": "Android build — the mobile Java engine bundles the JVM when an instance runs.",
         })
         .to_string(),
-    }
+    };
+    let mut value: Value = serde_json::from_str(&runtime).unwrap_or_else(|_| json!({}));
+    value["data_dir"] = json!(data_dir);
+    value.to_string()
+}
+
+/// `Launcher.cacheClear(kind)` — Settings ▸ Resources: "icons" empties the
+/// icon cache dir, "catalog" the catalog cache dir.
+pub fn cache_clear(kind: &str) -> String {
+    ok_or(|| {
+        let dir = match kind {
+            "icons" => config::icons_cache_dir(),
+            _ => config::html_dir(),
+        }?;
+        if dir.exists() {
+            for entry in std::fs::read_dir(&dir)? {
+                let entry = entry?;
+                if entry.path().is_dir() {
+                    std::fs::remove_dir_all(entry.path())?;
+                } else {
+                    std::fs::remove_file(entry.path())?;
+                }
+            }
+        }
+        Ok(json!({ "ok": true }).to_string())
+    })
 }
 
 #[cfg(test)]

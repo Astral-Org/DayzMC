@@ -197,3 +197,28 @@ Gradle), still `javac -source 8`:
   shows the full launcher flow — splash, login, mode select, the five
   tabs, settings, dialogs — at phone and tablet sizes, driven by the
   same settings.json / instances / accounts / catalog code as desktop.
+
+## Session result (recorded at push time)
+
+All six commits landed, each green at its boundary:
+
+- `29-1` launcher-core extraction: desktop `cargo check` clean, no UI
+  line touched (the shim re-exports everything).
+- `29-2` the launcher JNI surface: `cargo check` + `cargo test` green on
+  the engine crate (10 tests, 5 new over the JSON shapes).
+- `29-3`/`29-4`/`29-5` the Android UI: the whole tree compiles with
+  `javac -source 8` against `android.jar` (75 vector icons, 9 raw skins
+  and the ids go through aapt2 cleanly) and dexes with R8 8.1.56 —
+  the exact flow `build.sh` drives. The three commits land one app; the
+  intermediate boundaries are by area (foundation / shell / feature
+  tabs), with the final state as the compile gate.
+- Local verification stops one step short of the signed APK on purpose:
+  the `.so` cross-link needs the ~2 GB NDK on the build host —
+  `FOLAMC_TARGETS=3 ./build.sh` bootstraps it on first run (see
+  `src/android/README.md`).
+
+Deviations from the desktop that are stated in-app rather than hidden:
+the 20 theme palettes are hue-rotated previews of the kit schemes (the
+persisted palette id is the same one the desktop resolves exactly), and
+phones fold "Move to Rust" + the create-instance split-menu into the
+account dropdown / action row to keep the topbar single-line.

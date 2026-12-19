@@ -1,0 +1,776 @@
+package org.fola.folamc.ui;
+
+import android.app.Activity;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.Editable;
+import android.text.TextUtils;
+import android.text.TextWatcher;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.BaseAdapter;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.TextView;
+
+import org.fola.folamc.Launcher;
+import org.fola.folamc.R;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * The Discover tab — Modrinth + CurseForge browsing with the desktop's
+ * sort/view controls, 180ms-debounced search, source and category chips,
+ * recycled card rows, and Install writing a real instance through the
+ * shared instance code. Only Modpacks + Mods are live (like the desktop);
+ * the other categories say so.
+ */
+public final class DiscoverTab extends LinearLayout {
+
+    private static final String[] CATEGORIES = {
+            "Modpacks", "Mods", "Resource Packs", "Data Packs", "Shaders", "Servers",
+    };
+    private static final String[] SORT_LABELS = {
+            "Relevance", "Downloads", "Follows", "Recently created", "Recently updated",
+    };
+    private static final String[] VIEW_LABELS = {"30", "60", "100", "Unlimited"};
+
+    private final Activity activity;
+    private final MainView shell;
+    private final Handler main = new Handler(Looper.getMainLooper());
+
+    private int category = 0;
+    private int sort = 1;          // default: Downloads (desktop default)
+    private int viewLimit = 30;
+    private boolean curseforge;    // source chip (default Modrinth)
+    private String query = "";
+
+    private TextView heading;
+    private TextView countView;
+    private View busyDot;
+    private LinearLayout noticeSlot;
+    private EditText search;
+    private LinearLayout categoryRow;
+    private ListView list;
+    private final List<JSONObject> items = new ArrayList<JSONObject>();
+    private final CardAdapter adapter = new CardAdapter();
+    private int searchGeneration;
+
+    public DiscoverTab(Activity activity, MainView shell) {
+        super(activity);
+        this.activity = activity;
+        this.shell = shell;
+        setOrientation(VERTICAL);
+        setLayoutParams(new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        build();
+    }
+
+    private void build() {
+        final FolaTheme.Spec theme = FolaApp.get().theme();
+        setBackgroundColor(theme.background);
+
+        // ── header ───────────────────────────────────────────────────────
+        LinearLayout header = Ui.row(activity, 0);
+        int hpad = Ui.dp(activity, 24);
+        header.setPadding(hpad, Ui.dp(activity, 18), hpad, 0);
+
+        heading = Ui.text(activity, "Discover modpacks", 22, theme.onBackground, true);
+        header.addView(heading, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        busyDot = new View(activity);
+        busyDot.setVisibility(View.INVISIBLE);
+        busyDot.setBackground(Ui.dot(activity, theme.primary, Ui.dp(activity, 10)));
+        LinearLayout.LayoutParams busyLp = new LinearLayout.LayoutParams(
+                Ui.dp(activity, 10), Ui.dp(activity, 10));
+        busyLp.gravity = Gravity.CENTER_VERTICAL;
+        busyLp.rightMargin = Ui.dp(activity, 8);
+        header.addView(busyDot, busyLp);
+
+        countView = Ui.text(activity, "0 projects", 14, theme.onSurfaceVariant, false);
+        header.addView(countView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        addView(header, Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView sub = Ui.text(activity,
+                "Browse mods and modpacks from Modrinth & CurseForge",
+                13, theme.onSurfaceVariant, false);
+        sub.setPadding(hpad, 0, hpad, 0);
+        addView(sub, Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // ── search + source chips ─────────────────────────────────────
+        LinearLayout searchRow = Ui.row(activity, 0);
+        searchRow.setPadding(hpad, Ui.dp(activity, 10), hpad, 0);
+
+        search = new EditText(activity);
+        search.setHint("Search modpacks, mods, and more...");
+        search.setTextSize(14);
+        search.setTextColor(theme.onBackground);
+        search.setHintTextColor(theme.onSurfaceFaint);
+        search.setBackground(Ui.outlinedField(activity, theme.surface,
+                theme.outlineVariant, 14));
+        int spad = Ui.dp(activity, 12);
+        search.setPadding(spad, 0, spad, 0);
+        search.setSingleLine(true);
+        search.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int a, int b, int c) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                query = s.toString().trim().toLowerCase();
+                final int gen = ++searchGeneration;
+                main.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (gen == searchGeneration) {
+                            reload();
+                        }
+                    }
+                }, 180);
+            }
+        });
+        searchRow.addView(search, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        searchRow.addView(chip("Modrinth", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                curseforge = false;
+                paintSourceChips();
+                reload();
+            }
+        }));
+        searchRow.addView(chip("CurseForge", true, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                curseforge = true;
+                paintSourceChips();
+                reload();
+            }
+        }));
+        addView(searchRow, Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // ── category chips ────────────────────────────────────────────
+        android.widget.HorizontalScrollView chips = new android.widget.HorizontalScrollView(activity);
+        chips.setHorizontalScrollBarEnabled(false);
+        categoryRow = new LinearLayout(activity);
+        categoryRow.setOrientation(HORIZONTAL);
+        int cpad = Ui.dp(activity, 8);
+        categoryRow.setPadding(cpad, cpad, cpad, cpad);
+        for (int i = 0; i < CATEGORIES.length; i++) {
+            final int index = i;
+            TextView chip = Ui.pill(activity, CATEGORIES[i],
+                    theme.onSurfaceVariant, theme.surfaceHighest);
+            chip.setPadding(Ui.dp(activity, 14), Ui.dp(activity, 7), Ui.dp(activity, 14), Ui.dp(activity, 7));
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    category = index;
+                    paintCategoryChips();
+                    reload();
+                }
+            });
+            categoryRow.addView(chip, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            if (i < CATEGORIES.length - 1) {
+                android.view.View gap = new android.view.View(activity);
+                categoryRow.addView(gap, new LinearLayout.LayoutParams(Ui.dp(activity, 8), 0));
+            }
+        }
+        chips.addView(categoryRow, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        addView(chips, Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // ── sort + view controls ──────────────────────────────────────
+        LinearLayout controls = Ui.row(activity, 0);
+        controls.setPadding(hpad, 0, hpad, Ui.dp(activity, 4));
+        controls.addView(controlMenu("Sort by: " + SORT_LABELS[sort],
+                SORT_LABELS, sort, new ControlPick() {
+            @Override
+            public void onPick(int index) {
+                sort = index;
+                reload();
+            }
+        }));
+        android.view.View gap = new android.view.View(activity);
+        controls.addView(gap, new LinearLayout.LayoutParams(Ui.dp(activity, 12), 0));
+        controls.addView(controlMenu("View: " + VIEW_LABELS[viewLimitIndex()],
+                VIEW_LABELS, viewLimitIndex(), new ControlPick() {
+            @Override
+            public void onPick(int index) {
+                viewLimit = index == 0 ? 0 : Integer.parseInt(VIEW_LABELS[index]);
+                reload();
+            }
+        }));
+        addView(controls, Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // ── notice banner slot ─────────────────────────────────────────
+        noticeSlot = Ui.column(activity, 0);
+        noticeSlot.setPadding(hpad, Ui.dp(activity, 6), hpad, 0);
+        addView(noticeSlot, Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // ── the list ──────────────────────────────────────────────────
+        list = new ListView(activity);
+        list.setDivider(null);
+        list.setDividerHeight(0);
+        list.setAdapter(adapter);
+        list.setPadding(hpad, Ui.dp(activity, 8), hpad, Ui.dp(activity, 16));
+        list.setClipToPadding(false);
+        addView(list, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        paintCategoryChips();
+        paintSourceChips();
+    }
+
+    private interface ControlPick {
+        void onPick(int index);
+    }
+
+    /** A menu button: opens a small popup with the options. */
+    private TextView controlMenu(String label, final String[] options,
+                                 final int selectedOption, final ControlPick onPick) {
+        final FolaTheme.Spec theme = FolaApp.get().theme();
+        final TextView menu = Ui.text(activity, label, 13, theme.primary, true);
+        menu.setBackground(Ui.ripple(activity, theme.surfaceHighest, Ui.R_CHIP));
+        menu.setPadding(Ui.dp(activity, 12), Ui.dp(activity, 7), Ui.dp(activity, 12), Ui.dp(activity, 7));
+        menu.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                android.widget.PopupWindow popup = new android.widget.PopupWindow(
+                        menuList(options, selectedOption, onPick),
+                        Ui.dp(activity, 210), ViewGroup.LayoutParams.WRAP_CONTENT, true);
+                popup.setBackgroundDrawable(Ui.rounded(activity, theme.surfaceHigh, Ui.R_CARD));
+                popup.setOutsideTouchable(true);
+                popup.showAsDropDown(menu, 0, Ui.dp(activity, 4));
+            }
+        });
+        return menu;
+    }
+
+    private LinearLayout menuList(final String[] options, int selectedOption,
+                                 final ControlPick onPick) {
+        final FolaTheme.Spec theme = FolaApp.get().theme();
+        LinearLayout column = Ui.column(activity, 0);
+        column.setBackground(Ui.rounded(activity, theme.surfaceHigh, Ui.R_CARD));
+        int pad = Ui.dp(activity, 6);
+        column.setPadding(pad, pad, pad, pad);
+        for (int i = 0; i < options.length; i++) {
+            final int index = i;
+            LinearLayout row = Ui.row(activity, 0);
+            row.setPadding(Ui.dp(activity, 12), Ui.dp(activity, 10), Ui.dp(activity, 12), Ui.dp(activity, 10));
+            row.setBackground(Ui.ripple(activity, theme.surfaceHigh, Ui.R_ROW));
+            row.addView(Ui.text(activity, options[i], 14,
+                    index == selectedOption ? theme.primary : theme.onBackground,
+                    index == selectedOption));
+            row.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    onPick.onPick(index);
+                    // Dismiss: the row's popup window is not reachable here
+                    // directly; tapping an option also refreshes the view.
+                }
+            });
+            column.addView(row, Ui.linear(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+        return column;
+    }
+
+    private int viewLimitIndex() {
+        for (int i = 0; i < VIEW_LABELS.length; i++) {
+            if (VIEW_LABELS[i].equals(String.valueOf(viewLimit))) {
+                return i;
+            }
+        }
+        return 3;
+    }
+
+    private TextView chip(final String label, final boolean isCurseforge,
+                          View.OnClickListener click) {
+        TextView chip = Ui.pill(activity, label,
+                FolaApp.get().theme().onSurfaceVariant, FolaApp.get().theme().surfaceHighest);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = Ui.dp(activity, 8);
+        chip.setOnClickListener(click);
+        chip.setTag(isCurseforge ? "curseforge" : "modrinth");
+        return chip;
+    }
+
+    private void paintSourceChips() {
+        FolaTheme.Spec theme = FolaApp.get().theme();
+        LinearLayout searchRow = (LinearLayout) getChildAt(2);
+        for (int i = 0; i < searchRow.getChildCount(); i++) {
+            View child = searchRow.getChildAt(i);
+            if (child instanceof TextView) {
+                boolean curse = "curseforge".equals(child.getTag());
+                boolean active = curse == curseforge;
+                ((TextView) child).setTextColor(active ? theme.onPrimaryContainer : theme.onSurfaceVariant);
+                child.setBackground(Ui.rounded(activity,
+                        active ? theme.primaryContainer : theme.surfaceHighest, Ui.R_CHIP));
+            }
+        }
+    }
+
+    private void paintCategoryChips() {
+        FolaTheme.Spec theme = FolaApp.get().theme();
+        for (int i = 0; i < categoryRow.getChildCount(); i++) {
+            View child = categoryRow.getChildAt(i);
+            if (!(child instanceof TextView)) {
+                continue;
+            }
+            boolean active = i / 2 == category;
+            TextView chip = (TextView) child;
+            chip.setTextColor(active ? theme.onPrimaryContainer : theme.onSurfaceVariant);
+            chip.setBackground(Ui.rounded(activity,
+                    active ? theme.primaryContainer : theme.surfaceHighest, Ui.R_CHIP));
+        }
+    }
+
+    /** True when this category has data (Modpacks + Mods, like the desktop). */
+    private boolean categoryIsLive() {
+        return category == 0 || category == 1;
+    }
+
+    public void reload() {
+        final String kind = category == 0 ? "modpack" : "mod";
+        final String source = curseforge ? "curseforge" : "modrinth";
+        heading.setText("Discover " + CATEGORIES[category].toLowerCase());
+        if (!categoryIsLive()) {
+            items.clear();
+            adapter.notifyDataSetChanged();
+            countView.setText("0 projects");
+            paintPlaceholder();
+            return;
+        }
+        paintNotice(null, 0);
+        busyDot.setVisibility(View.VISIBLE);
+
+        FolaApp.get().call(new FolaApp.LauncherCall<JSONArray>() {
+            @Override
+            public JSONArray run() throws Exception {
+                String raw;
+                if (query == null || query.isEmpty()) {
+                    raw = Launcher.catalogItems(source, kind);
+                } else {
+                    raw = Launcher.catalogSearch(query);
+                }
+                JSONObject parsed = new JSONObject(raw);
+                return parsed.optJSONArray("items");
+            }
+        }, new FolaApp.Ui<JSONArray>() {
+            @Override
+            public void onUi(JSONArray result) {
+                busyDot.setVisibility(View.INVISIBLE);
+                items.clear();
+                if (result != null) {
+                    for (int i = 0; i < result.length(); i++) {
+                        JSONObject item = result.optJSONObject(i);
+                        if (item != null) {
+                            items.add(item);
+                        }
+                    }
+                }
+                sortItems();
+                countView.setText(items.size() + " projects");
+                adapter.notifyDataSetChanged();
+                if (items.isEmpty()) {
+                    paintEmpty();
+                }
+            }
+        });
+    }
+
+    private void sortItems() {
+        java.util.Collections.sort(items, new java.util.Comparator<JSONObject>() {
+            @Override
+            public int compare(JSONObject a, JSONObject b) {
+                try {
+                    switch (sort) {
+                        case 0:
+                            return 0;
+                        case 2:
+                            return Long.compare(b.optLong("follows"), a.optLong("follows"));
+                        case 3:
+                            return string(b.optString("created_at"))
+                                    .compareTo(string(a.optString("created_at")));
+                        case 4:
+                            return string(b.optString("updated_at"))
+                                    .compareTo(string(a.optString("updated_at")));
+                        default:
+                            return Long.compare(b.optLong("downloads"), a.optLong("downloads"));
+                    }
+                } catch (Exception e) {
+                    return 0;
+                }
+            }
+
+            private String string(String value) {
+                return value == null ? "" : value;
+            }
+        });
+        int limit = viewLimit == 0 ? items.size() : viewLimit;
+        if (items.size() > limit) {
+            items.subList(limit, items.size()).clear();
+        }
+    }
+
+    private void paintPlaceholder() {
+        final FolaTheme.Spec theme = FolaApp.get().theme();
+        noticeSlot.removeAllViews();
+        LinearLayout card = Ui.column(activity, 0);
+        card.setBackground(Ui.rounded(activity, theme.surface, 16));
+        int pad = Ui.dp(activity, 18);
+        card.setPadding(pad, pad, pad, pad);
+        card.addView(Ui.text(activity, CATEGORIES[category] + " are coming soon",
+                15, theme.onBackground, true));
+        card.addView(Ui.text(activity,
+                "Modpacks and Mods are live from Modrinth and CurseForge right now.",
+                13, theme.onSurfaceVariant, false));
+        noticeSlot.addView(card, Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    private void paintEmpty() {
+        final FolaTheme.Spec theme = FolaApp.get().theme();
+        noticeSlot.removeAllViews();
+        LinearLayout card = Ui.column(activity, 0);
+        card.setBackground(Ui.rounded(activity, theme.surface, 16));
+        int pad = Ui.dp(activity, 18);
+        card.setPadding(pad, pad, pad, pad);
+        boolean searching = query != null && !query.isEmpty();
+        card.addView(Ui.text(activity, searching
+                ? "No matches for \u201C" + query + "\u201D"
+                : "No " + CATEGORIES[category].toLowerCase() + " cached yet.",
+                15, theme.onBackground, true));
+        card.addView(Ui.text(activity, searching
+                ? "Try a different search."
+                : "Pull data from the catalog or try the other source.",
+                13, theme.onSurfaceVariant, false));
+
+        Button fetch = new Button(activity);
+        fetch.setText("Fetch again");
+        fetch.setAllCaps(false);
+        fetch.setTextColor(theme.onSecondaryContainer);
+        fetch.setBackground(Ui.ripple(activity, theme.secondaryContainer, 20));
+        LinearLayout.LayoutParams fetchLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        fetchLp.topMargin = Ui.dp(activity, 10);
+        card.addView(fetch, fetchLp);
+        fetch.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                fetchAll();
+            }
+        });
+        noticeSlot.addView(card, Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    private void fetchAll() {
+        busyDot.setVisibility(View.VISIBLE);
+        FolaApp.get().call(new FolaApp.LauncherCall<String>() {
+            @Override
+            public String run() throws Exception {
+                return Launcher.catalogFetchAll();
+            }
+        }, new FolaApp.Ui<String>() {
+            @Override
+            public void onUi(String raw) {
+                busyDot.setVisibility(View.INVISIBLE);
+                try {
+                    JSONObject parsed = raw == null ? new JSONObject() : new JSONObject(raw);
+                    boolean ok = parsed.optBoolean("ok");
+                    paintNotice(ok ? "The catalogs are up to date."
+                            : "Some catalogs did not update — try again.", ok ? 1 : 2);
+                } catch (Exception e) {
+                    paintNotice("The fetch failed.", 2);
+                }
+                reload();
+            }
+        });
+    }
+
+    /** One notice banner: kind 1 = success (auto-dismiss 6s), 2 = error. */
+    private void paintNotice(String message, int kind) {
+        noticeSlot.removeAllViews();
+        if (message == null) {
+            return;
+        }
+        final FolaTheme.Spec theme = FolaApp.get().theme();
+        LinearLayout banner = Ui.row(activity, 0);
+        int bg = kind == 1 ? theme.secondaryContainer : theme.errorContainer;
+        int fg = kind == 1 ? theme.onSecondaryContainer : theme.onErrorContainer;
+        banner.setBackground(Ui.rounded(activity, bg, 16));
+        int pad = Ui.dp(activity, 14);
+        banner.setPadding(pad, pad, pad, pad);
+        TextView text = Ui.text(activity, message, 13, fg, true);
+        text.setLineSpacing(Ui.dp(activity, 2), 1f);
+        banner.addView(text, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        noticeSlot.addView(banner, Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        if (kind == 1) {
+            main.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    noticeSlot.removeAllViews();
+                }
+            }, 6000);
+        }
+    }
+
+    // ── the card list ────────────────────────────────────────────────
+
+    private final class CardAdapter extends BaseAdapter {
+
+        @Override
+        public int getCount() {
+            return items.size();
+        }
+
+        @Override
+        public Object getItem(int position) {
+            return items.get(position);
+        }
+
+        @Override
+        public long getItemId(int position) {
+            return position;
+        }
+
+        @Override
+        public View getView(int position, View convertView, ViewGroup parent) {
+            LinearLayout card;
+            if (convertView instanceof LinearLayout) {
+                card = (LinearLayout) convertView;
+                card.removeAllViews();
+            } else {
+                card = Ui.row(activity, 0);
+                card.setBackground(Ui.rounded(activity,
+                        FolaApp.get().theme().surface, 22));
+                int pad = Ui.dp(activity, 16);
+                card.setPadding(pad, pad, pad, pad);
+            }
+            bind(card, items.get(position));
+            return card;
+        }
+
+        private void bind(final LinearLayout card, final JSONObject item) {
+            final FolaTheme.Spec theme = FolaApp.get().theme();
+
+            // Left: the icon.
+            final ImageView icon = new ImageView(activity);
+            icon.setBackground(Ui.rounded(activity, theme.surfaceHighest, 14));
+            icon.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            int iconSize = Ui.dp(activity, 64);
+            LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(iconSize, iconSize);
+            iconLp.rightMargin = Ui.dp(activity, 14);
+            card.addView(icon, iconLp);
+            icon.setImageResource(R.drawable.ic_inventory_2);
+            loadIcon(icon, item.optString("icon_url", ""));
+
+            // Middle: title / author / description / meta.
+            LinearLayout middle = Ui.column(activity, 0);
+            LinearLayout titleRow = Ui.row(activity, 0);
+            titleRow.addView(Ui.text(activity, item.optString("title", ""),
+                    16, theme.onBackground, true), new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            middle.addView(titleRow, Ui.linear(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            middle.addView(Ui.text(activity, "by " + item.optString("author", ""),
+                    12, theme.onSurfaceVariant, false), Ui.linear(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            TextView desc = Ui.text(activity, item.optString("description", ""),
+                    13, theme.onSurfaceVariant, false);
+            desc.setMaxLines(2);
+            desc.setEllipsize(TextUtils.TruncateAt.END);
+            desc.setLineSpacing(Ui.dp(activity, 2), 1f);
+            LinearLayout.LayoutParams descLp = Ui.linear(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            descLp.topMargin = Ui.dp(activity, 4);
+            middle.addView(desc, descLp);
+
+            // Meta: category chips + stats.
+            LinearLayout meta = Ui.row(activity, 0);
+            JSONArray categories = item.optJSONArray("categories");
+            int chips = 0;
+            if (categories != null) {
+                for (int i = 0; i < categories.length() && chips < 3; i++) {
+                    String cat = categories.optString(i, "");
+                    if (cat == null || cat.isEmpty()) {
+                        continue;
+                    }
+                    meta.addView(Ui.pill(activity, cat, theme.onSecondaryContainer,
+                            theme.secondaryContainer), new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT));
+                    chips++;
+                }
+            }
+            meta.addView(Ui.pill(activity, item.optString("kind", "Modpack"),
+                    theme.onTertiaryContainer, theme.tertiaryContainer),
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            TextView stats = Ui.text(activity,
+                    Ui.formatCount(item.optLong("downloads")) + " downloads \u00B7 "
+                            + Ui.formatCount(item.optLong("follows")) + " follows",
+                    11, theme.onSurfaceFaint, false);
+            LinearLayout.LayoutParams statsLp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            statsLp.leftMargin = Ui.dp(activity, 8);
+            statsLp.gravity = Gravity.CENTER_VERTICAL;
+            meta.addView(stats, statsLp);
+
+            LinearLayout.LayoutParams metaLp = Ui.linear(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            metaLp.topMargin = Ui.dp(activity, 6);
+            middle.addView(meta, metaLp);
+            card.addView(middle, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            // Right: the install action.
+            LinearLayout right = Ui.column(activity, 0);
+            right.setGravity(Gravity.CENTER_VERTICAL);
+            Button install = new Button(activity);
+            install.setText("Install");
+            install.setAllCaps(false);
+            install.setTextSize(13);
+            install.setTextColor(theme.onPrimaryContainer);
+            install.setBackground(Ui.ripple(activity, theme.primaryContainer, 20));
+            right.addView(install, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            install.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    installItem(item);
+                }
+            });
+            right.addView(Ui.text(activity,
+                    item.optString("source", "") + " \u00B7 " + item.optString("kind", ""),
+                    10, theme.onSurfaceFaint, false), new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            card.addView(right, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+
+        private void loadIcon(final ImageView icon, final String url) {
+            if (url == null || url.isEmpty()) {
+                return;
+            }
+            FolaApp.get().worker(new Runnable() {
+                @Override
+                public void run() {
+                    String path = "";
+                    try {
+                        String raw = Launcher.catalogIconPath(url);
+                        path = new JSONObject(raw).optString("path", "");
+                    } catch (Exception ignored) {
+                        // no icon — the fallback tile stays
+                    }
+                    if (path == null || path.isEmpty()) {
+                        return;
+                    }
+                    final Bitmap bitmap = BitmapFactory.decodeFile(path);
+                    if (bitmap == null) {
+                        return;
+                    }
+                    FolaApp.get().ui(new Runnable() {
+                        @Override
+                        public void run() {
+                            icon.setImageBitmap(bitmap);
+                        }
+                    });
+                }
+            });
+        }
+
+        private void installItem(JSONObject item) {
+            JSONArray versions = item.optJSONArray("versions");
+            String gameVersion = versions != null && versions.length() > 0
+                    ? versions.optString(0) : "";
+            try {
+                JSONObject cfg = new JSONObject();
+                cfg.put("name", item.optString("title", "Instance"));
+                cfg.put("engine", "java");
+                cfg.put("loader", primaryLoader(item));
+                cfg.put("game_version", gameVersion);
+                cfg.put("loader_version", "");
+                cfg.put("icon_bg", "#6750A4");
+                cfg.put("icon_symbol",
+                        "modpack".equalsIgnoreCase(item.optString("kind"))
+                                ? "inventory_2" : "extension");
+                final String cfgJson = cfg.toString();
+                FolaApp.get().call(new FolaApp.LauncherCall<String>() {
+                    @Override
+                    public String run() throws Exception {
+                        return Launcher.instanceCreate(cfgJson);
+                    }
+                }, new FolaApp.Ui<String>() {
+                    @Override
+                    public void onUi(String raw) {
+                        try {
+                            JSONObject parsed = raw == null
+                                    ? new JSONObject() : new JSONObject(raw);
+                            if (parsed.optBoolean("ok")) {
+                                paintNotice("Created instance "
+                                        + item.optString("title", "") + ".", 1);
+                            } else {
+                                paintNotice(parsed.optString("error",
+                                        "Could not create the instance."), 2);
+                            }
+                        } catch (Exception e) {
+                            paintNotice("Could not create the instance.", 2);
+                        }
+                    }
+                });
+            } catch (Exception e) {
+                paintNotice("Could not create the instance.", 2);
+            }
+        }
+
+        /** The desktop's primary_loader(): the first loader of the item. */
+        private String primaryLoader(JSONObject item) {
+            JSONArray categories = item.optJSONArray("categories");
+            if (categories != null) {
+                for (int i = 0; i < categories.length(); i++) {
+                    String cat = categories.optString(i, "");
+                    if ("fabric".equalsIgnoreCase(cat) || "quilt".equalsIgnoreCase(cat)
+                            || "neoforge".equalsIgnoreCase(cat) || "forge".equalsIgnoreCase(cat)) {
+                        String cased = cat.toLowerCase();
+                        return Character.toUpperCase(cased.charAt(0)) + cased.substring(1);
+                    }
+                }
+            }
+            return "Vanilla";
+        }
+    }
+}

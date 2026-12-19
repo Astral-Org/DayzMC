@@ -1,0 +1,1417 @@
+package org.fola.folamc.ui.settings;
+
+import android.app.Activity;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import org.fola.folamc.Launcher;
+import org.fola.folamc.R;
+import org.fola.folamc.ui.DeviceProfile;
+import org.fola.folamc.ui.FolaApp;
+import org.fola.folamc.ui.FolaTheme;
+import org.fola.folamc.ui.MainView;
+import org.fola.folamc.ui.Ui;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/**
+ * The Settings page — the Android voice of the desktop settings: the
+ * three nav groups (Launcher / Java settings / Rust settings) with all
+ * eleven sections, every row bound to settings.json through the JNI
+ * bridge with instant save, live theme switching, and the same
+ * master-detail layout on tablets.
+ */
+public final class SettingsLayer extends FrameLayout {
+
+    public static final int SECTION_ACCOUNT = 0;
+    public static final int SECTION_APPEARANCE = 1;
+    public static final int SECTION_LAUNCH = 2;
+    public static final int SECTION_ADVANCED = 3;
+    public static final int SECTION_RESOURCES = 4;
+    public static final int SECTION_TROUBLESHOOTING = 5;
+    public static final int SECTION_JAVA_INSTALLATION = 6;
+    public static final int SECTION_MINECRAFT = 7;
+    public static final int SECTION_JAVA_OPTIONS = 8;
+    public static final int SECTION_MOBILE = 9;
+    public static final int SECTION_GRAPHIC_ENGINE = 10;
+
+    private static final Object[][] NAV = {
+            // {section, label, icon}
+            {SECTION_ACCOUNT, "Account", R.drawable.ic_account_circle},
+            {SECTION_APPEARANCE, "Appearance", R.drawable.ic_palette},
+            {SECTION_LAUNCH, "Launch settings", R.drawable.ic_rocket_launch},
+            {SECTION_ADVANCED, "Advanced features", R.drawable.ic_tune},
+            {SECTION_RESOURCES, "Resources", R.drawable.ic_hard_drive},
+            {SECTION_TROUBLESHOOTING, "Troubleshooting", R.drawable.ic_build},
+            {SECTION_JAVA_INSTALLATION, "Java installation", R.drawable.ic_coffee},
+            {SECTION_MINECRAFT, "Minecraft installation", R.drawable.ic_deployed_code},
+            {SECTION_JAVA_OPTIONS, "Java options", R.drawable.ic_memory},
+            {SECTION_MOBILE, "Mobile options", R.drawable.ic_smartphone},
+            {SECTION_GRAPHIC_ENGINE, "Graphic engine", R.drawable.ic_auto_awesome},
+    };
+
+    private final Activity activity;
+    private final MainView shell;
+    private final DeviceProfile profile;
+
+    private LinearLayout navList;
+    private FrameLayout contentFrame;
+    private TextView statusLine;
+    private int section = SECTION_ACCOUNT;
+    private LinearLayout sectionBody;
+    private ScrollView sectionScroll;
+
+    public SettingsLayer(Activity activity, MainView shell) {
+        super(activity);
+        this.activity = activity;
+        this.shell = shell;
+        this.profile = DeviceProfile.of(activity.getResources());
+        setLayoutParams(new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        build();
+    }
+
+    private void build() {
+        final FolaTheme.Spec theme = FolaApp.get().theme();
+        setBackgroundColor(theme.scrim);
+        removeAllViews();
+
+        LinearLayout panel = Ui.column(activity, theme.background);
+        int width = profile.contentMaxWidthDp() > 0
+                ? Ui.dp(activity, profile.contentMaxWidthDp())
+                : ViewGroup.LayoutParams.MATCH_PARENT;
+        FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(
+                width, ViewGroup.LayoutParams.MATCH_PARENT);
+        panelLp.gravity = Gravity.CENTER_HORIZONTAL;
+        addView(panel, panelLp);
+
+        // Top bar.
+        LinearLayout bar = Ui.row(activity, theme.surfaceLow);
+        int hpad = Ui.dp(activity, 12);
+        bar.setPadding(hpad, hpad, hpad, hpad);
+        panel.addView(bar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        bar.addView(Ui.iconButton(activity, R.drawable.ic_arrow_back,
+                theme.onSurfaceVariant, "Back to the launcher", new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        shell.closeSettings();
+                    }
+                }), new LinearLayout.LayoutParams(Ui.dp(activity, 44), Ui.dp(activity, 44)));
+        bar.addView(Ui.text(activity, "Settings", 20, theme.onBackground, true),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        statusLine = Ui.text(activity, "", 12, theme.onSurfaceVariant, false);
+        statusLine.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        bar.addView(statusLine, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        LinearLayout split = new LinearLayout(activity);
+        split.setOrientation(LinearLayout.HORIZONTAL);
+        panel.addView(split, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // Nav (master): a scrollable list, always as a left pane on
+        // tablets, a dropdown-list pane on phones.
+        if (profile.isTwoPane()) {
+            navList = Ui.column(activity, theme.surfaceLow);
+            navList.setPadding(0, Ui.dp(activity, 8), 0, Ui.dp(activity, 8));
+            ScrollView navScroll = new ScrollView(activity);
+            navScroll.addView(navList, new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            split.addView(navScroll, new LinearLayout.LayoutParams(
+                    Ui.dp(activity, 300), ViewGroup.LayoutParams.MATCH_PARENT));
+        } else {
+            navList = Ui.column(activity, theme.surfaceLow);
+            navList.setPadding(0, Ui.dp(activity, 8), 0, Ui.dp(activity, 8));
+            split.addView(navList, new LinearLayout.LayoutParams(
+                    Ui.dp(activity, 0), ViewGroup.LayoutParams.MATCH_PARENT));
+            navList.setVisibility(View.GONE);
+        }
+
+        contentFrame = new FrameLayout(activity);
+        split.addView(contentFrame, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+
+        buildNav();
+        paintNav();
+        openSection(section);
+    }
+
+    private void buildNav() {
+        navList.removeAllViews();
+        String[] groupHeaders = {
+                "Launcher", "Java settings", "Rust settings",
+        };
+        int[] groupStarts = {0, 6, 9};
+        int cursor = 0;
+        for (int g = 0; g < groupHeaders.length; g++) {
+            while (cursor < groupStarts[g]) {
+                addNavRow(cursor);
+                cursor++;
+            }
+            TextView header = Ui.text(activity, groupHeaders[g], 12,
+                    FolaApp.get().theme().onSurfaceFaint, true);
+            LinearLayout.LayoutParams hp = Ui.linear(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            Ui.margins(hp, activity, 16, 14, 16, 4);
+            navList.addView(header, hp);
+        }
+        while (cursor < NAV.length) {
+            addNavRow(cursor);
+            cursor++;
+        }
+    }
+
+    private void addNavRow(final int index) {
+        final FolaTheme.Spec theme = FolaApp.get().theme();
+        LinearLayout row = Ui.row(activity, 0);
+        int pad = Ui.dp(activity, 14);
+        row.setPadding(pad, pad, pad, pad);
+        ImageView icon = new ImageView(activity);
+        icon.setImageResource(((Integer) NAV[index][2]).intValue());
+        icon.setColorFilter(theme.onSurfaceVariant);
+        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(
+                Ui.dp(activity, 22), Ui.dp(activity, 22));
+        iconLp.rightMargin = Ui.dp(activity, 12);
+        row.addView(icon, iconLp);
+        row.addView(Ui.text(activity, (String) NAV[index][1], 14,
+                theme.onBackground, false), new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (!profile.isTwoPane()) {
+                    navList.setVisibility(View.GONE);
+                }
+                openSection(index);
+            }
+        });
+        row.setTag(Integer.valueOf(index));
+        navList.addView(row, Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    private void paintNav() {
+        FolaTheme.Spec theme = FolaApp.get().theme();
+        for (int i = 0; i < navList.getChildCount(); i++) {
+            View child = navList.getChildAt(i);
+            if (!(child instanceof LinearLayout) || child.getTag() == null) {
+                continue;
+            }
+            int index = ((Integer) child.getTag()).intValue();
+            boolean active = index == section;
+            child.setBackground(active
+                    ? Ui.rounded(activity, theme.secondaryContainer, Ui.R_ROW)
+                    : Ui.ripple(activity, theme.surfaceLow, Ui.R_ROW));
+            LinearLayout texts = (LinearLayout) child.getChildAt(1);
+            TextView label = (TextView) texts.getChildAt(0);
+            label.setTextColor(active ? theme.onSecondaryContainer : theme.onBackground);
+            label.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT, Typeface.BOLD);
+        }
+    }
+
+    // ----------------------------------------------------------------
+    // Section plumbing
+
+    public void open(int targetSection) {
+        if (!profile.isTwoPane()) {
+            // Phones: show the nav list first only when opened generically.
+        }
+        openSection(targetSection);
+    }
+
+    private void openSection(int target) {
+        section = target;
+        paintNav();
+        FolaTheme.Spec theme = FolaApp.get().theme();
+        contentFrame.removeAllViews();
+
+        sectionScroll = new ScrollView(activity);
+        sectionBody = Ui.column(activity, 0);
+        int hpad = Ui.dp(activity, 20);
+        sectionBody.setPadding(hpad, Ui.dp(activity, 18), hpad, Ui.dp(activity, 24));
+        sectionScroll.addView(sectionBody, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        contentFrame.addView(sectionScroll, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        sectionHeader((String) NAV[target][1],
+                "Changes save to settings.json the moment you make them.");
+
+        switch (target) {
+            case SECTION_ACCOUNT:
+                buildAccount();
+                break;
+            case SECTION_APPEARANCE:
+                buildAppearance();
+                break;
+            case SECTION_LAUNCH:
+                buildLaunch();
+                break;
+            case SECTION_ADVANCED:
+                buildAdvanced();
+                break;
+            case SECTION_RESOURCES:
+                buildResources();
+                break;
+            case SECTION_TROUBLESHOOTING:
+                buildTroubleshooting();
+                break;
+            case SECTION_JAVA_INSTALLATION:
+                buildJavaInstallation();
+                break;
+            case SECTION_MINECRAFT:
+                buildMinecraft();
+                break;
+            case SECTION_JAVA_OPTIONS:
+                buildJavaOptions();
+                break;
+            case SECTION_MOBILE:
+                buildMobileOptions();
+                break;
+            default:
+                buildGraphicEngine();
+                break;
+        }
+    }
+
+    /** True when the layer handled the back press (phone nav visible). */
+    public boolean onBack() {
+        if (!profile.isTwoPane() && navList != null
+                && navList.getVisibility() == View.VISIBLE) {
+            navList.setVisibility(View.GONE);
+            return true;
+        }
+        if (!profile.isTwoPane()) {
+            // Reopen the section picker (nav list) on back.
+            navList.setVisibility(View.VISIBLE);
+            return true;
+        }
+        return false;
+    }
+
+    public void close() {
+        // Nothing persistent to do — every row saved on change.
+    }
+
+    // ----------------------------------------------------------------
+    // Building blocks
+
+    private void sectionHeader(String title, String supporting) {
+        FolaTheme.Spec theme = FolaApp.get().theme();
+        sectionBody.addView(Ui.text(activity, title, 22, theme.onBackground, true),
+                Ui.linear(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        TextView sub = Ui.text(activity, supporting, 12, theme.onSurfaceVariant, false);
+        sub.setLineSpacing(Ui.dp(activity, 2), 1f);
+        LinearLayout.LayoutParams subLp = Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        Ui.margins(subLp, activity, 0, 2, 0, 12);
+        sectionBody.addView(sub, subLp);
+    }
+
+    private LinearLayout block(String title, String supporting) {
+        final FolaTheme.Spec theme = FolaApp.get().theme();
+        LinearLayout block = Ui.column(activity, 0);
+        block.setBackground(Ui.rounded(activity, theme.surface, 16));
+        int pad = Ui.dp(activity, 16);
+        block.setPadding(pad, pad, pad, pad);
+        LinearLayout.LayoutParams blockLp = Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        Ui.margins(blockLp, activity, 0, 0, 0, 14);
+        block.setLayoutParams(blockLp);
+        if (title != null) {
+            LinearLayout header = Ui.row(activity, 0);
+            android.view.View badge = new android.view.View(activity);
+            badge.setBackground(Ui.rounded(activity, theme.secondaryContainer, 13));
+            header.addView(badge, new LinearLayout.LayoutParams(
+                    Ui.dp(activity, 26), Ui.dp(activity, 26)));
+            LinearLayout texts = Ui.column(activity, 0);
+            texts.addView(Ui.text(activity, title, 15, theme.onBackground, true));
+            if (supporting != null) {
+                texts.addView(Ui.text(activity, supporting, 12, theme.onSurfaceVariant, false));
+            }
+            LinearLayout.LayoutParams textsLp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            textsLp.leftMargin = Ui.dp(activity, 12);
+            header.addView(texts, textsLp);
+            block.addView(header, Ui.linear(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+        return block;
+    }
+
+    private LinearLayout row(String label, String supporting) {
+        FolaTheme.Spec theme = FolaApp.get().theme();
+        LinearLayout row = Ui.column(activity, 0);
+        row.setPadding(0, Ui.dp(activity, 10), 0, Ui.dp(activity, 10));
+        row.addView(Ui.text(activity, label, 14, theme.onBackground, false));
+        if (supporting != null) {
+            row.addView(Ui.text(activity, supporting, 12, theme.onSurfaceFaint, false));
+        }
+        return row;
+    }
+
+    private LinearLayout switchRow(String label, String supporting, boolean checked,
+                                   final SwitchChange onChange) {
+        final FolaTheme.Spec theme = FolaApp.get().theme();
+        LinearLayout holder = row(label, supporting);
+        LinearLayout line = Ui.row(activity, 0);
+        TextView labelView = Ui.text(activity, label, 14, theme.onBackground, false);
+        line.addView(labelView, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        final boolean[] state = {checked};
+        final TextView toggle = Ui.text(activity, checked ? "On" : "Off", 13,
+                checked ? theme.primary : theme.onSurfaceVariant, true);
+        toggle.setBackground(Ui.ripple(activity, checked
+                ? theme.primaryContainer : theme.surfaceHighest, 20));
+        toggle.setPadding(Ui.dp(activity, 16), Ui.dp(activity, 8), Ui.dp(activity, 16), Ui.dp(activity, 8));
+        line.addView(toggle, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        toggle.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                state[0] = !state[0];
+                toggle.setText(state[0] ? "On" : "Off");
+                toggle.setTextColor(state[0] ? theme.primary : theme.onSurfaceVariant);
+                toggle.setBackground(Ui.ripple(activity, state[0]
+                        ? theme.primaryContainer : theme.surfaceHighest, 20));
+                onChange.onChange(state[0]);
+            }
+        });
+        holder.addView(line, Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return holder;
+    }
+
+    private interface SwitchChange {
+        void onChange(boolean value);
+    }
+
+    /** Save one settings field; path is section.field. */
+    private void saveField(String sectionName, String field, Object value) {
+        FolaApp app = FolaApp.get();
+        try {
+            JSONObject settings = app.settings();
+            JSONObject child = settings.optJSONObject(sectionName);
+            if (child == null) {
+                child = new JSONObject();
+                settings.put(sectionName, child);
+            }
+            child.put(field, value);
+        } catch (Exception ignored) {
+            return;
+        }
+        app.saveSettings(new FolaApp.Ui<Boolean>() {
+            @Override
+            public void onUi(Boolean ok) {
+                statusLine.setText(Boolean.TRUE.equals(ok)
+                        ? "Saved" : "Could not save settings.json");
+                if (Boolean.TRUE.equals(ok)) {
+                    statusLine.postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            statusLine.setText("");
+                        }
+                    }, 2500);
+                }
+            }
+        });
+    }
+
+    // ----------------------------------------------------------------
+    // Sections
+
+    private void buildAccount() {
+        final FolaTheme.Spec theme = FolaApp.get().theme();
+
+        // The profile card.
+        final JSONObject accounts = FolaApp.get().accounts();
+        String username = accounts.optString("username", "Not signed in");
+        String kind = accounts.optString("kind", "No active session");
+        LinearLayout profile = block("Profile", null);
+        LinearLayout line = Ui.row(activity, 0);
+        TextView avatar = Ui.text(activity, username.isEmpty() ? "?" : username.substring(0, 1).toUpperCase(),
+                20, theme.onPrimaryContainer, true);
+        avatar.setGravity(Gravity.CENTER);
+        avatar.setBackground(Ui.rounded(activity, theme.primaryContainer, 22));
+        line.addView(avatar, new LinearLayout.LayoutParams(
+                Ui.dp(activity, 44), Ui.dp(activity, 44)));
+        LinearLayout who = Ui.column(activity, 0);
+        who.addView(Ui.text(activity, username, 16, theme.onBackground, true));
+        who.addView(Ui.text(activity, kind, 12, theme.onSurfaceVariant, false));
+        LinearLayout.LayoutParams whoLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        whoLp.leftMargin = Ui.dp(activity, 12);
+        line.addView(who, whoLp);
+        line.addView(Ui.pill(activity, accounts.optString("status", "Not signed in"),
+                theme.onSecondaryContainer, theme.secondaryContainer));
+        profile.addView(line, Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        sectionBody.addView(profile);
+
+        // Saved accounts.
+        LinearLayout accountsBlock = block("Accounts", null);
+        JSONArray saved = accounts.optJSONArray("saved");
+        if (saved == null || saved.length() == 0) {
+            accountsBlock.addView(row("No saved accounts yet", "Add one below."));
+        }
+        for (int i = 0; saved != null && i < saved.length(); i++) {
+            final JSONObject account = saved.optJSONObject(i);
+            if (account == null) {
+                continue;
+            }
+            LinearLayout item = Ui.row(activity, 0);
+            item.setPadding(0, Ui.dp(activity, 10), 0, Ui.dp(activity, 10));
+            String name = account.optString("name", "");
+            TextView initial = Ui.text(activity,
+                    name.isEmpty() ? "?" : name.substring(0, 1).toUpperCase(),
+                    14, theme.onPrimaryContainer, true);
+            initial.setGravity(Gravity.CENTER);
+            initial.setBackground(Ui.rounded(activity, theme.primaryContainer, 18));
+            item.addView(initial, new LinearLayout.LayoutParams(
+                    Ui.dp(activity, 36), Ui.dp(activity, 36)));
+            LinearLayout texts = Ui.column(activity, 0);
+            texts.addView(Ui.text(activity, name, 14, theme.onBackground, false));
+            texts.addView(Ui.text(activity, account.optString("kind", ""),
+                    12, theme.onSurfaceVariant, false));
+            LinearLayout.LayoutParams textsLp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            textsLp.leftMargin = Ui.dp(activity, 12);
+            item.addView(texts, textsLp);
+            final String accountName = name;
+            item.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    FolaApp.get().call(new FolaApp.LauncherCall<String>() {
+                        @Override
+                        public String run() throws Exception {
+                            return Launcher.accountSwitch(accountName);
+                        }
+                    }, new FolaApp.Ui<String>() {
+                        @Override
+                        public void onUi(String raw) {
+                            FolaApp.get().loadAccounts(new FolaApp.Ui<Boolean>() {
+                                @Override
+                                public void onUi(Boolean ok) {
+                                    openSection(SECTION_ACCOUNT);
+                                }
+                            });
+                        }
+                    });
+                }
+            });
+            accountsBlock.addView(item, Ui.linear(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+        sectionBody.addView(accountsBlock);
+
+        // Add an account.
+        LinearLayout addBlock = block("Add an account", null);
+        LinearLayout addRow = Ui.row(activity, 0);
+        String[] methods = {"Microsoft account", "Ely.By account", "Offline profile"};
+        for (int i = 0; i < methods.length; i++) {
+            final String method = i == 0
+                    ? org.fola.folamc.ui.dialogs.AddAccountDialog.METHOD_MICROSOFT
+                    : i == 1 ? org.fola.folamc.ui.dialogs.AddAccountDialog.METHOD_ELYBY
+                    : org.fola.folamc.ui.dialogs.AddAccountDialog.METHOD_OFFLINE;
+            Button button = new Button(activity);
+            button.setText(methods[i]);
+            button.setAllCaps(false);
+            button.setTextSize(13);
+            button.setTextColor(theme.onSecondaryContainer);
+            button.setBackground(Ui.ripple(activity, theme.secondaryContainer, 20));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.rightMargin = Ui.dp(activity, 8);
+            addRow.addView(button, lp);
+            button.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    shell.openAddAccount(method);
+                }
+            });
+        }
+        addBlock.addView(addRow, Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        sectionBody.addView(addBlock);
+
+        // Session.
+        LinearLayout sessionBlock = block("Session", null);
+        LinearLayout sessionRow = Ui.row(activity, 0);
+        Button refresh = new Button(activity);
+        refresh.setText("Refresh profile");
+        refresh.setAllCaps(false);
+        refresh.setTextColor(theme.onSecondaryContainer);
+        refresh.setBackground(Ui.ripple(activity, theme.secondaryContainer, 20));
+        sessionRow.addView(refresh, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        refresh.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                FolaApp.get().call(new FolaApp.LauncherCall<String>() {
+                    @Override
+                    public String run() throws Exception {
+                        return Launcher.sessionRefresh();
+                    }
+                }, new FolaApp.Ui<String>() {
+                    @Override
+                    public void onUi(String raw) {
+                        FolaApp.get().loadAccounts(new FolaApp.Ui<Boolean>() {
+                            @Override
+                            public void onUi(Boolean ok) {
+                                openSection(SECTION_ACCOUNT);
+                            }
+                        });
+                    }
+                });
+            }
+        });
+        Button signOut = new Button(activity);
+        signOut.setText("Sign out");
+        signOut.setAllCaps(false);
+        signOut.setTextColor(theme.onErrorContainer);
+        signOut.setBackground(Ui.ripple(activity, theme.errorContainer, 20));
+        LinearLayout.LayoutParams outLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        outLp.leftMargin = Ui.dp(activity, 8);
+        sessionRow.addView(signOut, outLp);
+        signOut.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                FolaApp.get().call(new FolaApp.LauncherCall<String>() {
+                    @Override
+                    public String run() throws Exception {
+                        return Launcher.accountSignOut();
+                    }
+                }, new FolaApp.Ui<String>() {
+                    @Override
+                    public void onUi(String raw) {
+                        FolaApp.get().loadAccounts(new FolaApp.Ui<Boolean>() {
+                            @Override
+                            public void onUi(Boolean ok) {
+                                openSection(SECTION_ACCOUNT);
+                            }
+                        });
+                    }
+                });
+            }
+        });
+        sessionBlock.addView(sessionRow, Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        sectionBody.addView(sessionBlock);
+    }
+
+    private void buildAppearance() {
+        final FolaTheme.Spec theme = FolaApp.get().theme();
+        LinearLayout paletteBlock = block("Theme palette", null);
+        LinearLayout swatchRow = new LinearLayout(activity);
+        swatchRow.setOrientation(LinearLayout.HORIZONTAL);
+        String currentLabel = FolaApp.optString(FolaApp.get().settings(),
+                "appearance", "theme", "baseline");
+        for (int i = 0; i < FolaTheme.THEME_NAMES.length; i++) {
+            final int index = i;
+            String label = FolaTheme.THEME_NAMES[i];
+            boolean selectedOne = FolaTheme.settingsLabelToThemeId(label).equals(currentLabel);
+            android.view.View swatch = new android.view.View(activity);
+            int color = FolaTheme.specOf(
+                    FolaTheme.settingsLabelToThemeId(label), "dark", "standard").primary;
+            swatch.setBackground(Ui.rounded(activity, selectedOne
+                    ? theme.secondaryContainer : theme.surfaceHighest, 14));
+            android.widget.FrameLayout cell = new android.widget.FrameLayout(activity);
+            android.view.View dot = new android.view.View(activity);
+            dot.setBackground(Ui.rounded(activity, color, 26));
+            int dotSize = Ui.dp(activity, 26);
+            android.widget.FrameLayout.LayoutParams dotLp =
+                    new android.widget.FrameLayout.LayoutParams(dotSize, dotSize, Gravity.CENTER);
+            cell.addView(dot, dotLp);
+            cell.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    saveField("appearance", "theme",
+                            FolaTheme.settingsLabelToThemeId(FolaTheme.THEME_NAMES[index]));
+                    FolaApp.get().applyThemeFromSettings();
+                    openSection(SECTION_APPEARANCE);
+                }
+            });
+            LinearLayout.LayoutParams cellLp = new LinearLayout.LayoutParams(
+                    Ui.dp(activity, 44), Ui.dp(activity, 44));
+            cellLp.rightMargin = Ui.dp(activity, 8);
+            swatchRow.addView(cell, cellLp);
+        }
+        paletteBlock.addView(swatchRow, Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        android.widget.HorizontalScrollView scroll = new android.widget.HorizontalScrollView(activity);
+        scroll.removeAllViews();
+        scroll.addView(swatchRow);
+        paletteBlock.addView(scroll, Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        String mode = FolaApp.optString(FolaApp.get().settings(), "appearance", "mode", "dark");
+        paletteBlock.addView(chipPair("Mode", new String[]{"Light", "Dark"},
+                "dark".equals(mode) ? 1 : 0, new ChipPick() {
+                    @Override
+                    public void onPick(int index) {
+                        saveField("appearance", "mode", index == 1 ? "dark" : "light");
+                        FolaApp.get().applyThemeFromSettings();
+                    }
+                }));
+        String contrast = FolaApp.optString(FolaApp.get().settings(), "appearance", "contrast", "standard");
+        paletteBlock.addView(chipPair("Contrast", new String[]{"Standard", "Medium", "High"},
+                "high".equals(contrast) ? 2 : "medium".equals(contrast) ? 1 : 0, new ChipPick() {
+                    @Override
+                    public void onPick(int index) {
+                        saveField("appearance", "contrast",
+                                index == 2 ? "high" : index == 1 ? "medium" : "standard");
+                    }
+                }));
+        paletteBlock.addView(row("Applied instantly and remembered across restarts.", null));
+        sectionBody.addView(paletteBlock);
+    }
+
+    private interface ChipPick {
+        void onPick(int index);
+    }
+
+    private LinearLayout chipPair(String label, String[] options, int selected,
+                                  final ChipPick onPick) {
+        final FolaTheme.Spec theme = FolaApp.get().theme();
+        LinearLayout holder = row(label, null);
+        LinearLayout chips = Ui.row(activity, 0);
+        for (int i = 0; i < options.length; i++) {
+            final int index = i;
+            final TextView chip = Ui.pill(activity, options[i],
+                    i == selected ? theme.onPrimaryContainer : theme.onSurfaceVariant,
+                    i == selected ? theme.primaryContainer : theme.surfaceHighest);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.rightMargin = Ui.dp(activity, 8);
+            chips.addView(chip, lp);
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    onPick.onPick(index);
+                }
+            });
+        }
+        holder.addView(chips, Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return holder;
+    }
+
+    private void buildLaunch() {
+        String page = FolaApp.optString(FolaApp.get().settings(), "behavior", "default_page", "home");
+        LinearLayout block = block("Open the launcher on", null);
+        block.addView(chipPair(null, new String[]{"Home", "Discover"},
+                "discover".equals(page) ? 1 : 0, new ChipPick() {
+                    @Override
+                    public void onPick(int index) {
+                        saveField("behavior", "default_page", index == 1 ? "discover" : "home");
+                    }
+                }));
+        boolean keepOpen = FolaApp.optBoolean(FolaApp.get().settings(),
+                "behavior", "keep_open_on_launch", true);
+        block.addView(switchRow("Keep the launcher open after launch",
+                "The game launch pipeline reads this when it ships.",
+                keepOpen, new SwitchChange() {
+                    @Override
+                    public void onChange(boolean value) {
+                        saveField("behavior", "keep_open_on_launch", Boolean.valueOf(value));
+                    }
+                }));
+        boolean autoUpdate = FolaApp.optBoolean(FolaApp.get().settings(),
+                "auto_update", null, true);
+        block.addView(switchRow("Refresh catalogs automatically on start",
+                null, autoUpdate, new SwitchChange() {
+                    @Override
+                    public void onChange(boolean value) {
+                        saveField(null, "auto_update", Boolean.valueOf(value));
+                    }
+                }));
+        sectionBody.addView(block);
+    }
+
+    private void buildAdvanced() {
+        LinearLayout block = block("Power-user switches", null);
+        boolean workOffline = FolaApp.optBoolean(FolaApp.get().settings(),
+                "advanced", "work_offline", false);
+        block.addView(switchRow("Work offline",
+                "Start with only the cached catalog data.",
+                workOffline, new SwitchChange() {
+                    @Override
+                    public void onChange(boolean value) {
+                        saveField("advanced", "work_offline", Boolean.valueOf(value));
+                    }
+                }));
+        boolean verbose = FolaApp.optBoolean(FolaApp.get().settings(),
+                "advanced", "verbose_logging", false);
+        block.addView(switchRow("Verbose launcher logging",
+                "Applies on the next start.",
+                verbose, new SwitchChange() {
+                    @Override
+                    public void onChange(boolean value) {
+                        saveField("advanced", "verbose_logging", Boolean.valueOf(value));
+                    }
+                }));
+        boolean snapshots = FolaApp.optBoolean(FolaApp.get().settings(),
+                "advanced", "show_snapshots_default", false);
+        block.addView(switchRow("Show snapshots by default",
+                "The game version picker opens with Snapshots visible too.",
+                snapshots, new SwitchChange() {
+                    @Override
+                    public void onChange(boolean value) {
+                        saveField("advanced", "show_snapshots_default", Boolean.valueOf(value));
+                    }
+                }));
+        boolean discord = FolaApp.optBoolean(FolaApp.get().settings(),
+                "advanced", "discord_rich_presence", true);
+        block.addView(switchRow("Discord Rich Presence",
+                "Show the launcher's current screen on your Discord profile. "
+                        + "Desktop-only: the IPC socket does not exist on Android.",
+                discord, new SwitchChange() {
+                    @Override
+                    public void onChange(boolean value) {
+                        saveField("advanced", "discord_rich_presence", Boolean.valueOf(value));
+                    }
+                }));
+        final EditText clientId = new EditText(activity);
+        clientId.setHint("Custom application ID (leave empty for the built-in one)");
+        clientId.setTextSize(13);
+        clientId.setTextColor(FolaApp.get().theme().onBackground);
+        clientId.setHintTextColor(FolaApp.get().theme().onSurfaceFaint);
+        clientId.setBackground(Ui.outlinedField(activity,
+                FolaApp.get().theme().surface, FolaApp.get().theme().outlineVariant, 14));
+        clientId.setPadding(Ui.dp(activity, 12), 0, Ui.dp(activity, 12), 0);
+        clientId.setSingleLine(true);
+        clientId.setText(FolaApp.optString(FolaApp.get().settings(),
+                "advanced", "discord_client_id", ""));
+        LinearLayout idRow = row("Custom Discord application ID (optional)", null);
+        idRow.addView(clientId, Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        clientId.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+            @Override
+            public void onFocusChange(View v, boolean hasFocus) {
+                if (!hasFocus) {
+                    saveField("advanced", "discord_client_id", clientId.getText().toString());
+                }
+            }
+        });
+        block.addView(idRow);
+        sectionBody.addView(block);
+    }
+
+    private void buildResources() {
+        final LinearLayout block = block("Storage", null);
+        final LinearLayout rows = Ui.column(activity, 0);
+        block.addView(rows, Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        sectionBody.addView(block);
+
+        FolaApp.get().call(new FolaApp.LauncherCall<JSONObject>() {
+            @Override
+            public JSONObject run() throws Exception {
+                return new JSONObject(Launcher.storageScan());
+            }
+        }, new FolaApp.Ui<JSONObject>() {
+            @Override
+            public void onUi(JSONObject scan) {
+                rows.removeAllViews();
+                if (scan == null) {
+                    rows.addView(row("Could not measure the launcher folders.", null));
+                    return;
+                }
+                rows.addView(row("Instances",
+                        Ui.humanBytes(scan.optLong("instances"))));
+                rows.addView(row("Shared assets (jars, indexes, objects)",
+                        Ui.humanBytes(scan.optLong("assets"))));
+                rows.addView(row("Catalog cache (JSON + icons)",
+                        Ui.humanBytes(scan.optLong("catalog"))));
+                rows.addView(row("Total launcher data",
+                        Ui.humanBytes(scan.optLong("total"))));
+            }
+        });
+
+        LinearLayout caches = block("Caches", null);
+        caches.addView(actionButton("Clear icon cache", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                FolaApp.get().call(new FolaApp.LauncherCall<String>() {
+                    @Override
+                    public String run() throws Exception {
+                        return Launcher.cacheClear("icons");
+                    }
+                }, new FolaApp.Ui<String>() {
+                    @Override
+                    public void onUi(String raw) {
+                        statusLine.setText("Icon cache cleared.");
+                    }
+                });
+            }
+        }));
+        caches.addView(actionButton("Clear catalog cache", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                FolaApp.get().call(new FolaApp.LauncherCall<String>() {
+                    @Override
+                    public String run() throws Exception {
+                        return Launcher.cacheClear("catalog");
+                    }
+                }, new FolaApp.Ui<String>() {
+                    @Override
+                    public void onUi(String raw) {
+                        statusLine.setText("Catalog cache cleared.");
+                    }
+                });
+            }
+        }));
+        caches.addView(actionButton("Rescan", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openSection(SECTION_RESOURCES);
+            }
+        }));
+        sectionBody.addView(caches);
+    }
+
+    private android.view.View actionButton(String label, View.OnClickListener click) {
+        final FolaTheme.Spec theme = FolaApp.get().theme();
+        Button button = new Button(activity);
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setTextSize(13);
+        button.setTextColor(theme.onSecondaryContainer);
+        button.setBackground(Ui.ripple(activity, theme.secondaryContainer, 20));
+        button.setOnClickListener(click);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = Ui.dp(activity, 6);
+        button.setLayoutParams(lp);
+        return button;
+    }
+
+    private void buildTroubleshooting() {
+        LinearLayout quick = block("Quick fixes", null);
+        quick.addView(actionButton("Re-fetch catalogs", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                statusLine.setText("Fetching catalogs...");
+                FolaApp.get().call(new FolaApp.LauncherCall<String>() {
+                    @Override
+                    public String run() throws Exception {
+                        return Launcher.catalogFetchAll();
+                    }
+                }, new FolaApp.Ui<String>() {
+                    @Override
+                    public void onUi(String raw) {
+                        statusLine.setText("Catalogs updated.");
+                    }
+                });
+            }
+        }));
+        quick.addView(actionButton("Re-scan instances", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                FolaApp.get().call(new FolaApp.LauncherCall<Integer>() {
+                    @Override
+                    public Integer run() throws Exception {
+                        return new JSONArray(Launcher.instancesList()).length();
+                    }
+                }, new FolaApp.Ui<Integer>() {
+                    @Override
+                    public void onUi(Integer count) {
+                        statusLine.setText("Found " + count + " instance(s).");
+                    }
+                });
+            }
+        }));
+        quick.addView(actionButton("Repair folders", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                FolaApp.get().call(new FolaApp.LauncherCall<String>() {
+                    @Override
+                    public String run() throws Exception {
+                        return Launcher.repairFolders();
+                    }
+                }, new FolaApp.Ui<String>() {
+                    @Override
+                    public void onUi(String raw) {
+                        statusLine.setText("The launcher folders were rebuilt.");
+                    }
+                });
+            }
+        }));
+        sectionBody.addView(quick);
+
+        final LinearLayout info = block("System information", null);
+        sectionBody.addView(info);
+        FolaApp.get().call(new FolaApp.LauncherCall<JSONObject>() {
+            @Override
+            public JSONObject run() throws Exception {
+                JSONObject versionInfo = new JSONObject(Launcher.versionInfo());
+                JSONObject runtime = new JSONObject(Launcher.javaRuntimeInfo());
+                versionInfo.put("runtime", runtime);
+                return versionInfo;
+            }
+        }, new FolaApp.Ui<JSONObject>() {
+            @Override
+            public void onUi(JSONObject infoJson) {
+                if (infoJson == null) {
+                    return;
+                }
+                JSONObject runtime = infoJson.optJSONObject("runtime");
+                info.addView(row("Launcher version", "v" + infoJson.optString("launcher", "")));
+                info.addView(row("Mobile engine", infoJson.optString("engine", "")));
+                info.addView(row("Operating system", "Android"));
+                info.addView(row("Java runtime", runtime != null && runtime.optBoolean("found")
+                        ? runtime.optString("version", "Found")
+                        : runtime != null ? runtime.optString("mobile_note", "Not found")
+                        : "Probing..."));
+                info.addView(row("Data folder", runtime != null
+                        ? runtime.optString("data_dir", "") : ""));
+            }
+        });
+    }
+
+    private void buildJavaInstallation() {
+        final FolaTheme.Spec theme = FolaApp.get().theme();
+        LinearLayout block = block("Detected runtime", null);
+        sectionBody.addView(block);
+
+        String javaPath = FolaApp.optString(FolaApp.get().settings(), "java", "java_path", "");
+        final EditText pathField = new EditText(activity);
+        pathField.setHint("Path to the java executable (empty = auto-detect)");
+        pathField.setTextSize(13);
+        pathField.setTextColor(theme.onBackground);
+        pathField.setHintTextColor(theme.onSurfaceFaint);
+        pathField.setBackground(Ui.outlinedField(activity, theme.surface, theme.outlineVariant, 14));
+        pathField.setPadding(Ui.dp(activity, 12), 0, Ui.dp(activity, 12), 0);
+        pathField.setSingleLine(true);
+        pathField.setText(javaPath);
+        LinearLayout pathRow = row("Custom java path", null);
+        pathRow.addView(pathField, Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        pathField.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+            @Override
+            public void onFocusChange(View v, boolean hasFocus) {
+                if (!hasFocus) {
+                    saveField("java", "java_path", pathField.getText().toString());
+                }
+            }
+        });
+        block.addView(pathRow);
+
+        boolean autoPick = FolaApp.optBoolean(FolaApp.get().settings(),
+                "java", "auto_pick_runtime", true);
+        block.addView(switchRow("Auto-pick the detected runtime",
+                null, autoPick, new SwitchChange() {
+                    @Override
+                    public void onChange(boolean value) {
+                        saveField("java", "auto_pick_runtime", Boolean.valueOf(value));
+                    }
+                }));
+    }
+
+    private void buildMinecraft() {
+        final LinearLayout block = block("Client jars", null);
+        sectionBody.addView(block);
+        FolaApp.get().call(new FolaApp.LauncherCall<JSONArray>() {
+            @Override
+            public JSONArray run() throws Exception {
+                return new JSONObject(Launcher.clientJars()).optJSONArray("jars");
+            }
+        }, new FolaApp.Ui<JSONArray>() {
+            @Override
+            public void onUi(JSONArray jars) {
+                block.removeAllViews();
+                if (jars == null || jars.length() == 0) {
+                    block.addView(row("No client jars downloaded yet.",
+                            "Download one below from the Mojang manifest."));
+                }
+                for (int i = 0; jars != null && i < jars.length(); i++) {
+                    final JSONObject jar = jars.optJSONObject(i);
+                    if (jar == null) {
+                        continue;
+                    }
+                    LinearLayout item = Ui.row(activity, 0);
+                    item.setPadding(0, Ui.dp(activity, 10), 0, Ui.dp(activity, 10));
+                    item.addView(Ui.text(activity, jar.optString("name", ""),
+                            14, FolaApp.get().theme().onBackground, false),
+                            new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                    item.addView(Ui.text(activity,
+                            Ui.humanBytes(jar.optLong("bytes", 0)),
+                            12, FolaApp.get().theme().onSurfaceVariant, false));
+                    final String jarName = jar.optString("name", "");
+                    item.setOnClickListener(new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            FolaApp.get().call(new FolaApp.LauncherCall<String>() {
+                                @Override
+                                public String run() throws Exception {
+                                    return Launcher.clientJarDelete(jarName);
+                                }
+                            }, new FolaApp.Ui<String>() {
+                                @Override
+                                public void onUi(String raw) {
+                                    openSection(SECTION_MINECRAFT);
+                                }
+                            });
+                        }
+                    });
+                    block.addView(item, Ui.linear(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                }
+                block.addView(actionButton("Rescan", new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        openSection(SECTION_MINECRAFT);
+                    }
+                }));
+            }
+        });
+
+        final LinearLayout download = block("Download client jar", null);
+        sectionBody.addView(download);
+        FolaApp.get().call(new FolaApp.LauncherCall<JSONArray>() {
+            @Override
+            public JSONArray run() throws Exception {
+                return new JSONObject(Launcher.catalogVersions()).optJSONArray("versions");
+            }
+        }, new FolaApp.Ui<JSONArray>() {
+            @Override
+            public void onUi(final JSONArray versions) {
+                int releases = 0;
+                for (int i = 0; versions != null && i < versions.length() && releases < 30; i++) {
+                    JSONObject version = versions.optJSONObject(i);
+                    if (version == null || !"release".equalsIgnoreCase(
+                            version.optString("kind", ""))) {
+                        continue;
+                    }
+                    final String id = version.optString("id", "");
+                    download.addView(actionButton(id, new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            statusLine.setText("Downloading " + id + "...");
+                            FolaApp.get().call(new FolaApp.LauncherCall<String>() {
+                                @Override
+                                public String run() throws Exception {
+                                    return Launcher.clientJarDownload(id);
+                                }
+                            }, new FolaApp.Ui<String>() {
+                                @Override
+                                public void onUi(String raw) {
+                                    statusLine.setText("Downloaded " + id + ".");
+                                    openSection(SECTION_MINECRAFT);
+                                }
+                            });
+                        }
+                    }));
+                    releases++;
+                }
+            }
+        });
+    }
+
+    private void buildJavaOptions() {
+        final FolaTheme.Spec theme = FolaApp.get().theme();
+        LinearLayout block = block("Memory", null);
+
+        boolean memoryAuto = FolaApp.optBoolean(FolaApp.get().settings(),
+                "java", "memory_auto", true);
+        block.addView(switchRow("Use the Java default memory",
+                null, memoryAuto, new SwitchChange() {
+                    @Override
+                    public void onChange(boolean value) {
+                        saveField("java", "memory_auto", Boolean.valueOf(value));
+                    }
+                }));
+
+        block.addView(sliderRow("Minimum memory (-Xms)",
+                FolaApp.optInt(FolaApp.get().settings(), "java", "min_memory_mb", 512),
+                256, 16384, new SliderChange() {
+                    @Override
+                    public void onChange(int value) {
+                        saveField("java", "min_memory_mb", Integer.valueOf(value));
+                    }
+                }));
+        block.addView(sliderRow("Maximum memory (-Xmx)",
+                FolaApp.optInt(FolaApp.get().settings(), "java", "max_memory_mb", 4096),
+                256, 16384, new SliderChange() {
+                    @Override
+                    public void onChange(int value) {
+                        saveField("java", "max_memory_mb", Integer.valueOf(value));
+                    }
+                }));
+
+        String perm = String.valueOf(FolaApp.optInt(FolaApp.get().settings(),
+                "java", "perm_gen_mb", 256));
+        block.addView(chipPair("PermGen", new String[]{"Default", "128", "256", "512", "1024"},
+                "0".equals(perm) ? 0 : "128".equals(perm) ? 1 : "256".equals(perm) ? 2
+                        : "512".equals(perm) ? 3 : 4, new ChipPick() {
+                    @Override
+                    public void onPick(int index) {
+                        int value = index == 0 ? 0 : Integer.parseInt(
+                                new String[]{"0", "128", "256", "512", "1024"}[index]);
+                        saveField("java", "perm_gen_mb", Integer.valueOf(value));
+                    }
+                }));
+
+        LinearLayout windowRow = Ui.row(activity, 0);
+        final EditText width = numberField(theme, String.valueOf(
+                FolaApp.optInt(FolaApp.get().settings(), "java", "window_width", 854)));
+        final EditText height = numberField(theme, String.valueOf(
+                FolaApp.optInt(FolaApp.get().settings(), "java", "window_height", 480)));
+        windowRow.addView(width, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        windowRow.addView(height, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout windowBlock = block("Window", "The default is 854x480 - Minecraft's own.");
+        windowBlock.addView(windowRow, Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        windowBlock.addView(row(null, "Width x Height (px)"));
+        width.setOnFocusChangeListener(focusSave("java", "window_width", width));
+        height.setOnFocusChangeListener(focusSave("java", "window_height", height));
+        sectionBody.addView(windowBlock);
+
+        LinearLayout launching = block("Launching", null);
+        final EditText args = textField(theme,
+                FolaApp.optString(FolaApp.get().settings(), "java", "custom_args", ""),
+                "Extra JVM args, space separated");
+        launching.addView(args, Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        args.setOnFocusChangeListener(focusSave("java", "custom_args", args));
+        final EditText wrapper = textField(theme,
+                FolaApp.optString(FolaApp.get().settings(), "java", "launch_wrapper", ""),
+                "e.g. prime-run, gamescope --");
+        launching.addView(wrapper, Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        wrapper.setOnFocusChangeListener(focusSave("java", "launch_wrapper", wrapper));
+        boolean mangohud = FolaApp.optBoolean(FolaApp.get().settings(), "java", "mangohud", false);
+        launching.addView(switchRow("MangoHUD", null, mangohud, new SwitchChange() {
+            @Override
+            public void onChange(boolean value) {
+                saveField("java", "mangohud", Boolean.valueOf(value));
+            }
+        }));
+        final EditText plugins = textField(theme,
+                FolaApp.optString(FolaApp.get().settings(), "java", "plugins", ""),
+                "Plugin jars/paths, comma separated");
+        launching.addView(plugins, Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        plugins.setOnFocusChangeListener(focusSave("java", "plugins", plugins));
+        sectionBody.addView(launching);
+        sectionBody.addView(block);
+    }
+
+    private interface SliderChange {
+        void onChange(int value);
+    }
+
+    private LinearLayout sliderRow(String label, int value, int min, int max,
+                                  final SliderChange onChange) {
+        final FolaTheme.Spec theme = FolaApp.get().theme();
+        LinearLayout holder = Ui.column(activity, 0);
+        holder.setPadding(0, Ui.dp(activity, 10), 0, Ui.dp(activity, 10));
+        final TextView valueView = Ui.text(activity, label + "  \u00B7  " + value + " MB",
+                14, theme.onBackground, false);
+        holder.addView(valueView);
+        android.widget.SeekBar seek = new android.widget.SeekBar(activity);
+        seek.setMax((max - min) / 256);
+        seek.setProgress((Math.max(min, Math.min(max, value)) - min) / 256);
+        seek.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(android.widget.SeekBar seekBar, int progress, boolean fromUser) {
+                int mb = min + progress * 256;
+                valueView.setText(label + "  \u00B7  " + mb + " MB");
+            }
+
+            @Override
+            public void onStartTrackingTouch(android.widget.SeekBar seekBar) {
+            }
+
+            @Override
+            public void onStopTrackingTouch(android.widget.SeekBar seekBar) {
+                onChange.onChange(min + seekBar.getProgress() * 256);
+            }
+        });
+        holder.addView(seek, Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return holder;
+    }
+
+    private EditText textField(FolaTheme.Spec theme, String value, String hint) {
+        EditText field = new EditText(activity);
+        field.setTextSize(13);
+        field.setTextColor(theme.onBackground);
+        field.setHintTextColor(theme.onSurfaceFaint);
+        field.setBackground(Ui.outlinedField(activity, theme.surface, theme.outlineVariant, 14));
+        field.setPadding(Ui.dp(activity, 12), 0, Ui.dp(activity, 12), 0);
+        field.setSingleLine(true);
+        field.setText(value);
+        field.setHint(hint);
+        return field;
+    }
+
+    private EditText numberField(FolaTheme.Spec theme, String value) {
+        EditText field = textField(theme, value, null);
+        field.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lp.rightMargin = Ui.dp(activity, 8);
+        field.setLayoutParams(lp);
+        return field;
+    }
+
+    private View.OnFocusChangeListener focusSave(final String sectionName,
+                                                final String field, final EditText input) {
+        return new View.OnFocusChangeListener() {
+            @Override
+            public void onFocusChange(View v, boolean hasFocus) {
+                if (hasFocus) {
+                    return;
+                }
+                String raw = input.getText().toString().trim();
+                try {
+                    if (android.text.TextUtils.isDigitsOnly(raw) && !raw.isEmpty()) {
+                        saveField(sectionName, field, Integer.valueOf(Integer.parseInt(raw)));
+                    } else {
+                        saveField(sectionName, field, raw);
+                    }
+                } catch (NumberFormatException e) {
+                    saveField(sectionName, field, raw);
+                }
+            }
+        };
+    }
+
+    private void buildMobileOptions() {
+        LinearLayout block = block("Mobile options", "Mobile build - these options are live.");
+        block.addView(sliderRow("Resolution scale",
+                FolaApp.optInt(FolaApp.get().settings(), "rust_engine", "resolution_scale", 100),
+                50, 200, new SliderChange() {
+                    @Override
+                    public void onChange(int value) {
+                        saveField("rust_engine", "resolution_scale", Integer.valueOf(value));
+                    }
+                }));
+        block.addView(sliderRow("Memory allocation",
+                FolaApp.optInt(FolaApp.get().settings(), "rust_engine", "memory_mb", 4096),
+                256, 16384, new SliderChange() {
+                    @Override
+                    public void onChange(int value) {
+                        saveField("rust_engine", "memory_mb", Integer.valueOf(value));
+                    }
+                }));
+        final EditText engineArgs = textField(FolaApp.get().theme(),
+                FolaApp.optString(FolaApp.get().settings(), "rust_engine", "jvm_args", ""),
+                "Extra engine args, space separated");
+        block.addView(engineArgs, Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        engineArgs.setOnFocusChangeListener(focusSave("rust_engine", "jvm_args", engineArgs));
+        final EditText env = new EditText(activity);
+        env.setTextSize(13);
+        env.setTextColor(FolaApp.get().theme().onBackground);
+        env.setHintTextColor(FolaApp.get().theme().onSurfaceFaint);
+        env.setBackground(Ui.outlinedField(activity, FolaApp.get().theme().surface,
+                FolaApp.get().theme().outlineVariant, 14));
+        env.setPadding(Ui.dp(activity, 12), 0, Ui.dp(activity, 12), 0);
+        env.setText(FolaApp.optString(FolaApp.get().settings(), "rust_engine", "renderer_env", ""));
+        env.setHint("KEY=VALUE per line - LIBGL_NOERROR=1 and friends.");
+        env.setMinLines(2);
+        env.setGravity(Gravity.TOP);
+        block.addView(env, Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        env.setOnFocusChangeListener(focusSave("rust_engine", "renderer_env", env));
+        sectionBody.addView(block);
+    }
+
+    private static final String[][] RENDERERS = {
+            {"opengles2", "GL4ES", "The default mobile renderer - gl4es wraps desktop OpenGL for phone GPUs."},
+            {"opengles3", "Krypton Wrapper", "The NG GL4ES wrapper."},
+            {"opengles3_mobileglues", "MobileGlES", "Opengles 3 with the MobileGlES translation layer."},
+            {"vulkan_zink", "Vulkan Zink", "Mesa Zink over Vulkan."},
+            {"opengles3_desktopgl_zink_kopper", "Kopper Zink", "Desktop GL through Zink and Kopper."},
+            {"gallium_virgl", "VirGL", "The VirGL guest renderer."},
+            {"gallium_freedreno", "Freedreno", "The Freedreno driver for Adreno GPUs."},
+            {"gallium_panfrost", "Panfrost", "The Panfrost driver for Mali GPUs."},
+    };
+
+    private void buildGraphicEngine() {
+        String current = FolaApp.optString(FolaApp.get().settings(),
+                "rust_engine", "renderer", "opengles2");
+        LinearLayout block = block("Graphic engine", null);
+        for (int i = 0; i < RENDERERS.length; i++) {
+            final String id = RENDERERS[i][0];
+            String name = RENDERERS[i][1];
+            String description = RENDERERS[i][2];
+            LinearLayout item = Ui.row(activity, 0);
+            item.setPadding(0, Ui.dp(activity, 10), 0, Ui.dp(activity, 10));
+            LinearLayout texts = Ui.column(activity, 0);
+            texts.addView(Ui.text(activity, name, 14,
+                    FolaApp.get().theme().onBackground, false));
+            TextView desc = Ui.text(activity, description, 12,
+                    FolaApp.get().theme().onSurfaceVariant, false);
+            desc.setLineSpacing(Ui.dp(activity, 2), 1f);
+            texts.addView(desc);
+            item.addView(texts, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            boolean selected = id.equals(current);
+            android.view.View radio = new android.view.View(activity);
+            radio.setBackground(Ui.dot(activity, selected
+                    ? FolaApp.get().theme().primary
+                    : FolaApp.get().theme().outlineVariant, Ui.dp(activity, 18)));
+            item.addView(radio, new LinearLayout.LayoutParams(
+                    Ui.dp(activity, 18), Ui.dp(activity, 18)));
+            item.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    saveField("rust_engine", "renderer", id);
+                    openSection(SECTION_GRAPHIC_ENGINE);
+                }
+            });
+            block.addView(item, Ui.linear(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+
+        LinearLayout options = block("Engine options", null);
+        boolean isolation = FolaApp.optBoolean(FolaApp.get().settings(),
+                "rust_engine", "version_isolation", false);
+        options.addView(switchRow("Version isolation",
+                "Isolate each instance's working directory.",
+                isolation, new SwitchChange() {
+                    @Override
+                    public void onChange(boolean value) {
+                        saveField("rust_engine", "version_isolation", Boolean.valueOf(value));
+                    }
+                }));
+        boolean skipIntegrity = FolaApp.optBoolean(FolaApp.get().settings(),
+                "rust_engine", "skip_integrity_check", false);
+        options.addView(switchRow("Skip the game integrity check",
+                null, skipIntegrity, new SwitchChange() {
+                    @Override
+                    public void onChange(boolean value) {
+                        saveField("rust_engine", "skip_integrity_check", Boolean.valueOf(value));
+                    }
+                }));
+        boolean autoJava = FolaApp.optBoolean(FolaApp.get().settings(),
+                "rust_engine", "auto_pick_java_runtime", true);
+        options.addView(switchRow("Auto-pick the java runtime",
+                null, autoJava, new SwitchChange() {
+                    @Override
+                    public void onChange(boolean value) {
+                        saveField("rust_engine", "auto_pick_java_runtime", Boolean.valueOf(value));
+                    }
+                }));
+        sectionBody.addView(options);
+        sectionBody.addView(block);
+    }
+}

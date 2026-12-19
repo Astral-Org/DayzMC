@@ -132,6 +132,9 @@ public final class Launcher {
     /** Rebuild the launcher folder tree. */
     public static native String repairFolders();
 
-    /** {found, path, version, mobile_note} for Settings ▸ Java installation. */
+    /** {found, path, version, mobile_note, data_dir} for Settings ▸ Java installation. */
     public static native String javaRuntimeInfo();
+
+    /** Empty a cache: "icons" or "catalog" (Settings ▸ Resources). */
+    public static native String cacheClear(String kind);
 }

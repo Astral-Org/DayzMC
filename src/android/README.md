@@ -4,8 +4,8 @@ The repository's Android side has two parts:
 
 | Piece | What it is | Output |
 | --- | --- | --- |
-| `lib/mobile-java/` | the `dayzmc-mobile-java` crate: runs Minecraft: Java Edition's JVM on Android (P0 pipeline model, FFI from P2+) | `libdayzmc_mobile_java.{a,so,rlib}` |
-| `apk/` | the app shell: `AndroidManifest.xml` (installer location `org.fola.folamc`), resources, the `Engine` JNI bridge class and `MainActivity` — framework-only, no Gradle, no AndroidX | the installable `FolaMC-<version>-<abi>.apk` |
+| `lib/mobile-java/` | the `dayzmc-mobile-java` crate: the mobile Java engine + the launcher bridge — it links `launcher-core` (the exact launcher logic the desktop app uses) and serves it over JNI | `libdayzmc_mobile_java.{a,so,rlib}` |
+| `apk/` | the full launcher app: splash → login → engine select → the five tabs, settings, dialogs — framework-only (no Gradle, no AndroidX), UI sized by device | the installable `FolaMC-<version>-<abi>.apk` |
 
 Picking target `3` in `build.sh` produces the **signed .apk installer**:
 
@@ -41,34 +41,57 @@ FOLAMC_ANDROID_LIB_ONLY=1 FOLAMC_TARGETS=3 ./build.sh
    (`aarch64-linux-android21-clang`), so the library loads from minSdk 21
    up — the highest-API wrapper would silently have excluded almost every
    device.
-4. **Pack** — `aapt2 compile/link` the `apk/` shell against the platform
+4. **Pack** — `aapt2 compile/link` the `apk/` tree against the platform
    jar (versionCode from the date, versionName from `FOLAMC_VERSION`),
-   `javac` + `d8` (`--min-api 21`) the activity, add `classes.dex` and the
-   `.so` (STORED) under `lib/<abi>/`, `zipalign -p` (page-aligned, required
-   by `extractNativeLibs="false"`), then sign with `apksigner` using the
+   `javac` + `d8` (`--min-api 21`) every Java class under `apk/java`
+   (including the `ui/` subpackages), add `classes.dex` and the `.so`
+   (STORED) under `lib/<abi>/`, `zipalign -p` (page-aligned, required by
+   `extractNativeLibs="false"`), then sign with `apksigner` using the
    generated sideload keystore `Build/.cache/folamc-debug.keystore`
    (alias/password `folamc`) and verify.
 
-The icons come from the launcher's own `src/lib/assets/{96,256}/…`
-(with one source of truth, no binary duplicates in `src/android/`).
+The launcher icon comes from `src/lib/assets/{96,256}/…`; the nine preset
+skins ship from `src/lib/assets/skins/` through `res/raw/` (no binary
+duplicates in `src/android/`); the Material-style icon set lives in
+`apk/res/drawable/` as aapt2 vector XMLs.
 
-## What the app does at P0
+## The launcher app (P1)
 
-`MainActivity` loads `libdayzmc_mobile_java.so` and calls the crate's two
-exported JNI entry points (`Engine.nativeVersion` / `Engine.nativeProbe`,
-hand-rolled in `src/jni.rs` over `NewStringUTF` — the crate stays
-zero-dependency). The probe screen shows the live engine report: the
-catalog mapping (1.7.10 → jre8, 1.20.4 → jre17, 1.21 → jre21), the three
-renderer backends and the default JVM heap/GC. That is the honest minimum:
-the APK is really installable, really loads the Rust engine, and really
-talks to it — the P1/P2 features (runtime download, JVM start, renderer
-pick) grow into this shell.
+The app is the Android re-housing of the desktop launcher — **the launcher
+logic is not duplicated**: `launcher-core` (settings.json, the `dayz-mc`
+Users account store, instances, the catalog caches, the Microsoft/Ely.By
+auth flows) is compiled into `libdayzmc_mobile_java.so` and served to the
+Java UI over the `Launcher` JNI bridge (JSON in/out, blocking calls on
+worker threads). The desktop reads and writes the exact same files.
 
-## The full-UI Android launcher
+Screens, mirroring `src/ui/root.rs` and the Java client:
 
-The desktop launcher's UI framework (gpui-kit) has no Android backend, so
-the launcher UI in the APK would not build today. The full Material 3
-launcher app is the
-[Astral-ports](https://github.com/Fola-Org/Astral-ports) project, which
-links the same `dayzmc-mobile-java` library built by this target — this
-repository's APK is the engine shell, and both share the library.
+| Screen | What it does |
+| --- | --- |
+| Splash | the icon pop + content slide (the desktop timings), auto-advance |
+| Login | the two-page Microsoft card (Welcome → device-code, the purple identity), device-code polling over JNI, "Not now", Continue-as |
+| Mode select | the Rust vs Java engine cards (the desktop colors), stacked on phones |
+| Main | topbar (account chip + status dot + dropdown, Move-to-Rust, settings, exit) + the five destinations |
+| Home | hero + create-instance split action, the mobile-engine card (the P0 probe as a status line), the "Your instances" row, the animated 11-shape background (`home_bg.rs` ported, same xorshift seed) |
+| Discover | Modrinth/CurseForge chips, category tabs, 180 ms-debounced search, the five sort options, view sizes, recycled cards with real Install → instances |
+| Skins | the `skin3d.rs` renderer ported to Canvas — same box model/UVs/winding/shading/painter's order — drag-rotate, pinch-zoom, 4 s idle turntable; nine presets + PNG picker |
+| Gallery / Servers | the desktop placeholder copy |
+| Settings | all three nav groups and eleven sections, bound to settings.json with instant save: accounts (Microsoft device-code / Ely.By / premium-gated offline), live Material themes, launch settings, advanced switches, Resources (real storage scan + cache clear), Java installation/options (memory switches + sliders, PermGen, window, args), Mobile options + the eight Zalith renderers, Troubleshooting (re-fetch, re-scan, repair, system info) |
+
+**Size by device** — `DeviceProfile` re-derives on every configuration
+change: phones get a bottom navigation bar + FAB; tablets (`sw ≥ 600dp`)
+get the desktop's navigation rail + master-detail Settings; `sw ≥ 840dp`
+widens content columns. Landscape phones keep the bottom bar for thumb
+reach.
+
+## The JNI surface
+
+`apk/java/…/Launcher.java` binds `Java_org_fola_folamc_Launcher_*`
+(hand-rolled in `lib/mobile-java/src/launcher_jni.rs`, no `jni` crate):
+settings get/apply, account state/switch/sign-out/refresh, the
+device-code flow (start + one-shot poll), Ely.By + offline sign-in,
+instance list/create/import, the catalog surface (state, versions,
+loaders, fetch-all, search, items, the shared icon cache), client jars,
+storage scan, cache clear, folder repair, and the java-runtime note. The
+engine probe (`Engine.nativeVersion/nativeProbe`) lives on as the Home
+engine card.

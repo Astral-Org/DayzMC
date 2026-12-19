@@ -133,15 +133,17 @@ installs a missing one in the open, printing
 skipped install is what produced the old
 `error[E0463]: can't find crate for std`.
 
-The desktop launcher UI itself cannot ship inside the APK yet: its UI
-framework (gpui-kit) has Linux/macOS/Windows/Web backends only. The APK
-therefore carries the engine shell — the native library plus a
-framework-only activity that loads it and reports its probe — and the
-full-UI Android launcher is assembled by
-[Astral-ports](https://github.com/Fola-Org/Astral-ports), the Jetpack
-Compose / Material 3 port that links the same `dayzmc-mobile-java`
-library. See [`src/android/README.md`](src/android/README.md) for the
-full flow.
+The APK **is** the full launcher. The Android UI — framework-only Java,
+no Gradle/AndroidX — re-houses the desktop launcher: splash, the
+Microsoft login, engine select, Home / Discover / Skins / Gallery /
+Servers, the Settings page and the dialogs. It is driven by the same
+`launcher-core` Rust logic the desktop uses (settings.json, the account
+store, instances, the catalog, the auth flows), compiled into
+`libdayzmc_mobile_java.so` and served over the `Launcher` JNI bridge,
+and it sizes itself to the device — bottom navigation on phones, the
+navigation rail + two-pane Settings on tablets. See
+[`src/android/README.md`](src/android/README.md) for the app map and the
+JNI surface.
 
 ---
 
