@@ -156,39 +156,49 @@ pub(crate) fn block_card(
     MaterialCard::new(id, CardVariant::Filled)
         .rounded(radius(R_CARD))
         .w_full()
-        .p(sp(SP_5))
+        // `MaterialCard`'s surface is an inner child: a padding on the card
+        // itself only insets the surface, leaving the content flush against
+        // its edge. Pad an inner wrapper so the heading and body sit inside
+        // the visible card.
         .child(
             div()
+                .w_full()
+                .p(sp(SP_5))
                 .flex()
-                .flex_row()
-                .items_center()
-                .gap(sp(SP_3))
-                .pb(sp(SP_3))
-                .child(icon_badge(
-                    icon_name,
-                    ColorRole::SECONDARY_CONTAINER,
-                    ColorRole::ON_SECONDARY_CONTAINER,
-                ))
+                .flex_col()
                 .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
                         .flex()
-                        .flex_col()
-                        .gap(rem(1.0))
+                        .flex_row()
+                        .items_center()
+                        .gap(sp(SP_3))
+                        .pb(sp(SP_3))
+                        .child(icon_badge(
+                            icon_name,
+                            ColorRole::SECONDARY_CONTAINER,
+                            ColorRole::ON_SECONDARY_CONTAINER,
+                        ))
                         .child(
-                            m3_type(div(), TypeRole::TitleMedium)
-                                .text_color(color(ColorRole::ON_SURFACE))
-                                .child(title.to_string()),
-                        )
-                        .child(
-                            m3_type(div(), TypeRole::BodySmall)
-                                .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                                .child(supporting.to_string()),
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(rem(1.0))
+                                .child(
+                                    m3_type(div(), TypeRole::TitleMedium)
+                                        .text_color(color(ColorRole::ON_SURFACE))
+                                        .child(title.to_string()),
+                                )
+                                .child(
+                                    m3_type(div(), TypeRole::BodySmall)
+                                        .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                                        .child(supporting.to_string()),
+                                ),
                         ),
-                ),
+                )
+                .child(body),
         )
-        .child(body)
         .into_any_element()
 }
 
@@ -275,6 +285,8 @@ pub(crate) fn menu_select<V: 'static>(
     value: &str,
     options: &[&str],
     active: usize,
+    open: bool,
+    on_open_change: impl Fn(&bool, &mut Window, &mut App) + 'static,
     view: &WeakEntity<V>,
     on_pick: impl Fn(&mut V, usize, &mut Window, &mut Context<V>) + Clone + 'static,
 ) -> MenuPopup {
@@ -289,4 +301,6 @@ pub(crate) fn menu_select<V: 'static>(
         },
     ));
     MenuPopup::new(format!("{id}-popup"), trigger, menu)
+        .open(open)
+        .on_open_change(on_open_change)
 }

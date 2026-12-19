@@ -315,6 +315,8 @@ pub struct JavaClientView {
 
     selected_nav: usize,
     dropdown_open: bool,
+    /// Which dropdown/menu popup is currently open (by popup element id).
+    open_menu: Option<&'static str>,
 
     // Discover catalog state.
     discover_source: CatalogSource,
@@ -566,12 +568,11 @@ fn catalog_card(row: &CatalogRowVm, index: usize, view: WeakEntity<JavaClientVie
         .rounded(px(22.0))
         .w_full()
         .h(px(150.0))
-        .p(rem(12.0))
         .accessibility_label(row.title.clone())
         .child(
             div()
-                .w_full()
-                .h_full()
+                .size_full()
+                .p(rem(12.0))
                 .flex()
                 .flex_row()
                 .items_center()
@@ -723,6 +724,7 @@ impl JavaClientView {
             // Behavior: the persisted landing page (Home by default).
             selected_nav: landing_nav,
             dropdown_open: false,
+            open_menu: None,
             discover_source: CatalogSource::Modrinth,
             discover_tab: 0,
             // Sort defaults to "Downloads" (index 1 in SORT_LABELS);
@@ -1365,6 +1367,22 @@ impl JavaClientView {
         }
     }
 
+    /// Track which dropdown popup is open. `MenuPopup` is controlled: without
+    /// `open` + `on_open_change` it renders an inert trigger that never opens.
+    fn set_menu_open(&mut self, id: &'static str, open: bool, cx: &mut Context<Self>) {
+        let next = if open {
+            Some(id)
+        } else if self.open_menu == Some(id) {
+            None
+        } else {
+            self.open_menu
+        };
+        if next != self.open_menu {
+            self.open_menu = next;
+            cx.notify();
+        }
+    }
+
     fn render_topbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         // Brand: icon + name + mode chip + the running version (ENV
         // override FOLAMC_VERSION, default from src/version.rs).
@@ -1470,6 +1488,10 @@ impl JavaClientView {
                             menu_trigger("java-account", username.clone(), "account_circle")
                                 .child(status_chip(status.dot_hex(), status.label()));
                         MenuPopup::new("java-account-popup", account_trigger, account_menu)
+                            .open(self.open_menu == Some("java-account-popup"))
+                            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                                this.set_menu_open("java-account-popup", *open, cx);
+                            }))
                     })
                     .child(
                         // Move to Rust sits next to Account.
@@ -1592,11 +1614,11 @@ impl JavaClientView {
             MaterialCard::new("java-notice-banner", CardVariant::Filled)
                 .rounded(px(16.0))
                 .w_full()
-                .px(rem(12.0))
-                .py(px(8.0))
                 .child(
                     div()
                         .w_full()
+                        .px(rem(12.0))
+                        .py(px(8.0))
                         .flex()
                         .flex_row()
                         .items_center()
@@ -1797,10 +1819,10 @@ impl JavaClientView {
                     MaterialCard::new("java-jdk-warning", CardVariant::Filled)
                         .rounded(px(16.0))
                         .w(px(560.0))
-                        .px(rem(12.0))
-                        .py(px(8.0))
                         .child(
                             div()
+                                .px(rem(12.0))
+                                .py(px(8.0))
                                 .flex()
                                 .flex_row()
                                 .items_center()
@@ -1855,9 +1877,10 @@ impl JavaClientView {
                     .rounded(px(16.0))
                     .w(px(196.0))
                     .flex_shrink_0()
-                    .p(rem(12.0))
                     .child(
                         div()
+                            .w_full()
+                            .p(rem(12.0))
                             .flex()
                             .flex_col()
                             .gap(rem(8.0))
@@ -2050,9 +2073,9 @@ impl JavaClientView {
                 .child(
                     MaterialCard::new("java-discover-placeholder", CardVariant::Filled)
                         .rounded(px(28.0))
-                        .p(rem(28.0))
                         .child(
                             div()
+                                .p(rem(28.0))
                                 .flex()
                                 .flex_col()
                                 .items_center()
@@ -2094,9 +2117,9 @@ impl JavaClientView {
                         MaterialCard::new(format!("java-discover-skeleton-{i}"), CardVariant::Filled)
                             .rounded(px(22.0))
                             .w_full()
-                            .p(rem(12.0))
                             .child(
                                 div()
+                                    .p(rem(12.0))
                                     .flex()
                                     .flex_row()
                                     .items_center()
@@ -2242,13 +2265,14 @@ impl JavaClientView {
                 .child(
                     MaterialCard::new("java-discover-empty", CardVariant::Filled)
                         .rounded(px(28.0))
-                        .p(rem(28.0))
                         .child(
-                            // One shared empty-state anatomy (the GUI lib's):
-                            // icon + title + supporting body, then the retry.
-                            empty_state(icon_name, &title, &subtitle)
-                                .child(div().h(px(10.0)))
-                                .child(retry_btn),
+                            div().p(rem(28.0)).child(
+                                // One shared empty-state anatomy (the GUI lib's):
+                                // icon + title + supporting body, then the retry.
+                                empty_state(icon_name, &title, &subtitle)
+                                    .child(div().h(px(10.0)))
+                                    .child(retry_btn),
+                            ),
                         ),
                 )
                 .into_any_element();
@@ -2505,6 +2529,10 @@ impl JavaClientView {
             sort_label,
             &SORT_LABELS,
             sort_idx,
+            self.open_menu == Some("java-discover-sort-popup"),
+            cx.listener(|this, open: &bool, _, cx| {
+                this.set_menu_open("java-discover-sort-popup", *open, cx);
+            }),
             &view,
             |this, idx, _window, cx| {
                 if this.discover_sort != idx {
@@ -2538,6 +2566,10 @@ impl JavaClientView {
             view_label,
             &view_labels,
             view_active,
+            self.open_menu == Some("java-discover-view-popup"),
+            cx.listener(|this, open: &bool, _, cx| {
+                this.set_menu_open("java-discover-view-popup", *open, cx);
+            }),
             &view,
             move |this, idx, _window, cx| {
                 let picked = view_options[idx].0;
@@ -2680,20 +2712,23 @@ impl JavaClientView {
                                     CardVariant::Filled,
                                 )
                                 .rounded(px(28.0))
-                                .p(rem(28.0))
                                 .child(
                                     div()
-                                        .size(px(64.0))
-                                        .rounded(px(22.0))
-                                        .bg(color(ColorRole::SECONDARY_CONTAINER))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(role_icon(
-                                            icon_name,
-                                            32.0,
-                                            ColorRole::ON_SECONDARY_CONTAINER,
-                                        )),
+                                        .p(rem(28.0))
+                                        .child(
+                                            div()
+                                                .size(px(64.0))
+                                                .rounded(px(22.0))
+                                                .bg(color(ColorRole::SECONDARY_CONTAINER))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .child(role_icon(
+                                                    icon_name,
+                                                    32.0,
+                                                    ColorRole::ON_SECONDARY_CONTAINER,
+                                                )),
+                                        ),
                                 ),
                             ),
                     ),

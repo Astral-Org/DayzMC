@@ -199,8 +199,9 @@ fn saved_skin_card(
 ) -> AnyElement {
     MaterialCard::new(format!("java-saved-skin-{index}"), CardVariant::Filled)
         .selected(selected)
-        .rounded(px(16.0))
-        .p(rem(8.0))
+        .rounded(px(20.0))
+        .w(px(156.0))
+        .h(px(126.0))
         .accessibility_label(skin.name.clone())
         .on_click(move |_, _, cx| {
             let _ = view.update(cx, |this, cx| {
@@ -212,14 +213,16 @@ fn saved_skin_card(
         })
         .child(
             div()
-                .w_full()
+                .size_full()
+                .p(rem(8.0))
                 .flex()
-                .flex_row()
+                .flex_col()
                 .items_center()
-                .gap(rem(8.0))
+                .justify_center()
+                .gap(rem(6.0))
                 .child(
                     div()
-                        .size(px(44.0))
+                        .size(px(48.0))
                         .rounded(px(12.0))
                         .bg(color(ColorRole::SURFACE_CONTAINER_HIGH))
                         .overflow_hidden()
@@ -246,6 +249,7 @@ fn saved_skin_card(
                 .child(
                     m3_type(div(), TypeRole::LabelLarge)
                         .text_color(color(ColorRole::ON_SURFACE))
+                        .max_w(px(120.0))
                         .truncate()
                         .child(skin.name),
                 ),
@@ -601,25 +605,6 @@ impl JavaClientView {
                                 .text_color(color(ColorRole::ON_SURFACE))
                                 .child(preset.name),
                         )
-                        .when(selected, |el| {
-                            el.child(
-                                div()
-                                    .absolute()
-                                    .top(px(8.0))
-                                    .right(px(8.0))
-                                    .size(px(26.0))
-                                    .rounded_full()
-                                    .bg(color(ColorRole::PRIMARY))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(role_icon(
-                                        "check",
-                                        16.0,
-                                        ColorRole::ON_PRIMARY,
-                                    )),
-                            )
-                        })
                         .debug_selector(|| format!("skin-card-{slug}")),
                 );
             grid = grid.child(card);
@@ -658,10 +643,10 @@ impl JavaClientView {
         let banner = MaterialCard::new("java-skin-banner", CardVariant::Filled)
             .rounded(px(22.0))
             .w_full()
-            .p(rem(14.0))
             .child(
                 div()
                     .w_full()
+                    .p(rem(14.0))
                     .flex()
                     .flex_row()
                     .items_center()

@@ -922,9 +922,10 @@ impl JavaClientView {
         let profile = MaterialCard::new("java-set-account-profile", CardVariant::Filled)
             .rounded(radius(R_CARD))
             .w_full()
-            .p(sp(SP_5))
             .child(
                 div()
+                    .w_full()
+                    .p(sp(SP_5))
                     .flex()
                     .flex_row()
                     .items_center()
@@ -988,8 +989,6 @@ impl JavaClientView {
                     .rounded(radius(R_ROW))
                     .selected(is_active)
                     .w_full()
-                    .px(sp(SP_3))
-                    .py(px(8.0))
                     .accessibility_label(name.clone())
                     .on_click(move |_, _window, cx| {
                         let _ = row_view.update(cx, |this, cx| {
@@ -999,6 +998,8 @@ impl JavaClientView {
                     .child(
                         div()
                             .w_full()
+                            .px(sp(SP_3))
+                            .py(px(8.0))
                             .flex()
                             .flex_row()
                             .items_center()
@@ -1049,11 +1050,17 @@ impl JavaClientView {
                 this.open_add_account_dialog(AddAccountMethod::Offline, cx);
             }),
         ]);
-        let add_body = div().w_full().flex().flex_row().child(MenuPopup::new(
-            "java-set-add-account-popup",
-            menu_trigger("java-set-add-account", "Add account", "person_add"),
-            add_menu,
-        ));
+        let add_body = div().w_full().flex().flex_row().child(
+            MenuPopup::new(
+                "java-set-add-account-popup",
+                menu_trigger("java-set-add-account", "Add account", "person_add"),
+                add_menu,
+            )
+            .open(self.open_menu == Some("java-set-add-account-popup"))
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.set_menu_open("java-set-add-account-popup", *open, cx);
+            })),
+        );
         let add_block = block_card(
             "java-set-add-account-block",
             "person_add",
@@ -1142,7 +1149,6 @@ impl JavaClientView {
             .selected(selected)
             .rounded(px(14.0))
             .size(px(52.0))
-            .p(px(4.0))
             .accessibility_label(*theme_name)
             .on_click(cx.listener(move |this, _ev, window, cx| {
                 this.settings.data.appearance.theme = theme_key.clone();
@@ -1153,22 +1159,21 @@ impl JavaClientView {
             .child(
                 div()
                     .size_full()
-                    .rounded(px(11.0))
-                    .bg(container)
-                    .flex()
-                    .items_center()
-                    .justify_center()
+                    .p(px(4.0))
                     .child(
                         div()
-                            .size(px(24.0))
-                            .rounded_full()
-                            .bg(primary)
+                            .size_full()
+                            .rounded(px(11.0))
+                            .bg(container)
                             .flex()
                             .items_center()
                             .justify_center()
-                            .when(selected, |el| {
-                                el.child(role_icon("check", 16.0, ColorRole::ON_PRIMARY))
-                            }),
+                            .child(
+                                div()
+                                    .size(px(24.0))
+                                    .rounded_full()
+                                    .bg(primary),
+                            ),
                     ),
             );
             swatches = swatches.child(swatch);
@@ -1719,7 +1724,11 @@ impl JavaClientView {
                     })
             }));
         let download_popup =
-            MenuPopup::new("java-set-jar-download-popup", download_trigger, download_menu);
+            MenuPopup::new("java-set-jar-download-popup", download_trigger, download_menu)
+                .open(self.open_menu == Some("java-set-jar-download-popup"))
+                .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                    this.set_menu_open("java-set-jar-download-popup", *open, cx);
+                }));
         let no_manifest = releases.is_empty();
 
         let jars_body = div()
@@ -1766,11 +1775,11 @@ impl JavaClientView {
                         )
                         .rounded(px(14.0))
                         .w_full()
-                        .px(rem(12.0))
-                        .py(px(8.0))
                         .child(
                             div()
                                 .w_full()
+                                .px(rem(12.0))
+                                .py(px(8.0))
                                 .flex()
                                 .flex_row()
                                 .items_center()
@@ -2000,7 +2009,11 @@ impl JavaClientView {
                     })
             }),
         );
-        let perm_popup = MenuPopup::new("java-set-permgen-popup", perm_trigger, perm_menu);
+        let perm_popup = MenuPopup::new("java-set-permgen-popup", perm_trigger, perm_menu)
+            .open(self.open_menu == Some("java-set-permgen-popup"))
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.set_menu_open("java-set-permgen-popup", *open, cx);
+            }));
         let perm_block = block_card(
             "java-set-permgen-block",
             "history",

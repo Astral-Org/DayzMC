@@ -1763,9 +1763,10 @@ impl JavaClientView {
                     MaterialCard::new("java-search-empty", CardVariant::Filled)
                         .rounded(px(18.0))
                         .w_full()
-                        .p(rem(16.0))
                         .child(
                             div()
+                                .w_full()
+                                .p(rem(16.0))
                                 .flex()
                                 .flex_row()
                                 .items_center()
@@ -1839,7 +1840,6 @@ impl JavaClientView {
                     )
                     .rounded(px(16.0))
                     .w_full()
-                    .p(px(9.0))
                     .accessibility_label(item.title.clone())
                     .on_click(move |_, window, cx| {
                         let item = item_for_click.clone();
@@ -1850,6 +1850,7 @@ impl JavaClientView {
                     .child(
                         div()
                             .w_full()
+                            .p(px(9.0))
                             .flex()
                             .flex_row()
                             .items_center()
@@ -2266,7 +2267,11 @@ impl JavaClientView {
                 "java-loader-version-popup",
                 lv_trigger,
                 lv_menu,
-            );
+            )
+            .open(self.open_menu == Some("java-loader-version-popup"))
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.set_menu_open("java-loader-version-popup", *open, cx);
+            }));
             div()
                 .flex()
                 .flex_col()
@@ -2436,11 +2441,9 @@ impl JavaClientView {
             }
             bg_grid = bg_grid.child(
                 MaterialCard::new(format!("java-editor-bg-{i}"), CardVariant::Filled)
-                    .selected(selected)
                     .rounded(px(14.0))
                     .w(px(44.0))
                     .h(px(44.0))
-                    .p(px(3.0))
                     .accessibility_label(format!("Background color {}", i + 1))
                     .on_click(move |_, _, cx| {
                         let _ = view_bg.update(cx, |this, cx| {
@@ -2448,7 +2451,7 @@ impl JavaClientView {
                             cx.notify();
                         });
                     })
-                    .child(swatch),
+                    .child(div().size_full().p(px(3.0)).child(swatch)),
             );
         }
 
@@ -2494,11 +2497,9 @@ impl JavaClientView {
             }
             symbol_grid = symbol_grid.child(
                 MaterialCard::new(format!("java-editor-symbol-{i}"), CardVariant::Filled)
-                    .selected(selected)
                     .rounded(px(14.0))
                     .w(px(44.0))
                     .h(px(44.0))
-                    .p(px(3.0))
                     .accessibility_label(*sym_name)
                     .on_click(move |_, _, cx| {
                         let _ = view_sym.update(cx, |this, cx| {
@@ -2507,7 +2508,7 @@ impl JavaClientView {
                             cx.notify();
                         });
                     })
-                    .child(tile),
+                    .child(div().size_full().p(px(3.0)).child(tile)),
             );
         }
 
@@ -2865,7 +2866,6 @@ impl JavaClientView {
                             .selected(selected)
                             .w_full()
                             .h(px(50.0))
-                            .px(rem(14.0))
                             .accessibility_label(ver.clone())
                             .on_click(move |_, window, cx| {
                                 let ver = ver.clone();
@@ -2876,6 +2876,8 @@ impl JavaClientView {
                             .child(
                                 div()
                                     .w_full()
+                                    .h_full()
+                                    .px(rem(14.0))
                                     .flex()
                                     .flex_row()
                                     .items_center()
