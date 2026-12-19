@@ -337,7 +337,6 @@ PYEXTRACT
 }
 
 # Can we create/write inside $1 or its nearest existing ancestor?
-# (`[ -w ]` on a path that does not exist returns false — this walks up.)
 _dir_writable() {
     local d="$1"
     while [ -n "$d" ] && [ ! -e "$d" ]; do d="$(dirname "$d")"; done
@@ -446,16 +445,31 @@ ensure_android_sdk() {
     yes | "$sdkmgr" --sdk_root="$sdk" --licenses >/dev/null 2>&1 || true
     set -o pipefail
 
+    # Prefer build-tools 35.0.0 (newer R8/D8 fixes NPEs on anonymous classes);
+    # fall back to 34.0.0 if 35 is unavailable.
     local -a missing=()
-    [ -z "$(ls -1d "$sdk"/build-tools/* 2>/dev/null || true)" ] && missing+=("build-tools;34.0.0")
+    [ -z "$(ls -1d "$sdk"/build-tools/* 2>/dev/null || true)" ] && missing+=("build-tools;35.0.0")
     [ -z "$(ls -d "$sdk"/platforms/*/android.jar 2>/dev/null || true)" ] && missing+=("platforms;android-34")
     if [ "${#missing[@]}" -gt 0 ]; then
         say "==> android: sdkmanager install ${missing[*]} (one-time, ~120 MB)"
         local log="Build/.cache/sdkmanager-install.log"
         if ! "$sdkmgr" --sdk_root="$sdk" "${missing[@]}" >"$log" 2>&1; then
-            tail -20 "$log" >&2
-            note "android: the sdkmanager install failed — see the log tail above"
-            return 1
+            if printf '%s\n' "${missing[@]}" | grep -qx 'build-tools;35.0.0'; then
+                note "android: build-tools;35.0.0 failed — trying build-tools;34.0.0"
+                local -a retry=()
+                for m in "${missing[@]}"; do
+                    if [ "$m" = "build-tools;35.0.0" ]; then retry+=("build-tools;34.0.0"); else retry+=("$m"); fi
+                done
+                if ! "$sdkmgr" --sdk_root="$sdk" "${retry[@]}" >"$log" 2>&1; then
+                    tail -20 "$log" >&2
+                    note "android: the sdkmanager install failed — see the log tail above"
+                    return 1
+                fi
+            else
+                tail -20 "$log" >&2
+                note "android: the sdkmanager install failed — see the log tail above"
+                return 1
+            fi
         fi
     fi
     ANDROID_SDK_RESOLVED="$sdk"
@@ -485,22 +499,18 @@ find_system_ndk() {
 }
 
 ensure_android_ndk() {
-    # 1) Explicit override.
     if [ -n "${FOLAMC_ANDROID_NDK:-}" ] && [ -d "$FOLAMC_ANDROID_NDK" ]; then
         ANDROID_NDK_RESOLVED="$FOLAMC_ANDROID_NDK"; return 0
     fi
-    # 2) System NDK (yay / pacman / AUR).
     local sys_ndk
     if sys_ndk="$(find_system_ndk)"; then
         say "==> android: using system NDK at $sys_ndk"
         ANDROID_NDK_RESOLVED="$sys_ndk"; return 0
     fi
-    # 3) NDK inside the resolved SDK.
     local sdk="${ANDROID_SDK_RESOLVED:?}"
     local found; found="$(ls -1d "$sdk"/ndk/* 2>/dev/null | sort -V | tail -1 || true)"
     if [ -n "$found" ]; then ANDROID_NDK_RESOLVED="$found"; return 0; fi
 
-    # 4) Bootstrap through sdkmanager.
     say "==> android: installing the NDK (one-time, ~600 MB download / ~2 GB disk)"
     local log="Build/.cache/sdkmanager-ndk.log" sdkmgr="${ANDROID_SDKMGR:?}"
     if ! "$sdkmgr" --sdk_root="$sdk" "ndk;27.2.12479018" >"$log" 2>&1; then
@@ -664,26 +674,75 @@ build_android_apk() {
         --java "$work/gen" "$work/res.zip" \
         || { note "android apk: aapt2 link failed"; return 1; }
 
-    say "==> android apk: javac + d8 (min-api 21)"
-    local compiled=0 rel
-    for rel in 1.8 11; do
-        local bcflags=(-bootclasspath "$pj")
-        [ "$rel" != "1.8" ] && bcflags=(-classpath "$pj")
-        if javac -source "$rel" -target "$rel" "${bcflags[@]}" -nowarn \
-            -d "$work/classes" \
-            "$apk_src"/java/org/fola/folamc/*.java \
-            "$work"/gen/org/fola/folamc/R.java; then
-            compiled=1
-            break
-        fi
-    done
+    # javac — compile at release 8 (bootclasspath = android.jar) and strip
+    # debug attributes with -g:none. The -g:none is the primary fix for the
+    # D8 "NullPointerException: Cannot invoke String.length() ... u2.<init>"
+    # crash on anonymous inner classes (MainActivity$1.class). Fall back to
+    # release 11 / full debug info only if the stripped build fails.
+    say "==> android apk: javac (release 8, -g:none; fallbacks if needed) + d8 (min-api 21)"
+    local -a javasrcs=("$apk_src"/java/org/fola/folamc/*.java "$work"/gen/org/fola/folamc/R.java)
+    local compiled=0
+    if javac -source 8 -target 8 -bootclasspath "$pj" -g:none -nowarn \
+        -d "$work/classes" "${javasrcs[@]}"; then compiled=1; fi
+    if [ "$compiled" = 0 ]; then
+        if javac -source 8 -target 8 -bootclasspath "$pj" -nowarn \
+            -d "$work/classes" "${javasrcs[@]}"; then compiled=1; fi
+    fi
+    if [ "$compiled" = 0 ]; then
+        if javac -source 11 -target 11 -classpath "$pj" -g:none -nowarn \
+            -d "$work/classes" "${javasrcs[@]}"; then compiled=1; fi
+    fi
+    if [ "$compiled" = 0 ]; then
+        if javac -source 11 -target 11 -classpath "$pj" -nowarn \
+            -d "$work/classes" "${javasrcs[@]}"; then compiled=1; fi
+    fi
     [ "$compiled" = 1 ] || { note "android apk: javac failed (see the messages above)"; return 1; }
     [ -f "$work/classes/org/fola/folamc/MainActivity.class" ] \
         || { note "android apk: javac produced no MainActivity.class"; return 1; }
 
-    "$bt/d8" --release --min-api 21 --lib "$pj" --output "$work/dex" \
-        $(find "$work/classes" -name '*.class') \
-        || { note "android apk: d8 failed"; return 1; }
+    local -a classfiles=()
+    mapfile -t classfiles < <(find "$work/classes" -name '*.class')
+    [ "${#classfiles[@]}" -gt 0 ] || { note "android apk: no .class files produced"; return 1; }
+
+    # d8 — try --release first, then --debug (less optimization, dodges some
+    # R8 NPEs), then any other build-tools' d8 on disk (newer R8 fixes bugs).
+    local d8_ok=0
+    local d8log="$work/d8.log"
+    : > "$d8log"
+    if "$bt/d8" --release --min-api 21 --lib "$pj" --output "$work/dex" \
+        "${classfiles[@]}" 2>"$d8log"; then
+        d8_ok=1
+    fi
+    if [ "$d8_ok" = 0 ]; then
+        note "android apk: d8 --release failed — retrying with --debug"
+        rm -rf "$work/dex"; mkdir -p "$work/dex"
+        if "$bt/d8" --debug --min-api 21 --lib "$pj" --output "$work/dex" \
+            "${classfiles[@]}" 2>>"$d8log"; then
+            d8_ok=1
+        fi
+    fi
+    if [ "$d8_ok" = 0 ]; then
+        local alt
+        for alt in "$sdk"/build-tools/*; do
+            [ -d "$alt" ] || continue
+            [ "$alt" = "$bt" ] && continue
+            [ -x "$alt/d8" ] || continue
+            note "android apk: retrying d8 from $alt (newer R8)"
+            rm -rf "$work/dex"; mkdir -p "$work/dex"
+            if "$alt/d8" --release --min-api 21 --lib "$pj" --output "$work/dex" \
+                "${classfiles[@]}" 2>>"$d8log"; then
+                d8_ok=1; bt="$alt"; break
+            fi
+        done
+    fi
+    if [ "$d8_ok" = 0 ]; then
+        note "android apk: d8 failed — see $d8log"
+        tail -30 "$d8log" >&2 || true
+        note "android apk: if this is the NPE on MainActivity\$1.class, rewrite that"
+        note "android apk: anonymous inner class in src/android/apk/java/org/fola/folamc/"
+        note "android apk: MainActivity.java as a named nested class or a lambda, then rerun."
+        return 1
+    fi
     [ -f "$work/dex/classes.dex" ] || { note "android apk: d8 produced no classes.dex"; return 1; }
 
     cp "$work/base.apk" "$work/unsigned.apk"
