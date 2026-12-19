@@ -245,7 +245,7 @@ pub async fn get_minecraft_profile(mc_access_token: &str) -> Result<MinecraftPro
 /// Returns the platform-specific data directory for the FolaMC launcher,
 /// creating it if it does not exist.
 pub fn data_dir() -> Result<std::path::PathBuf> {
-    crate::launcher::data::data_dir()
+    crate::data::data_dir()
 }
 
 /// Saves the `AuthSession` to `session.json` in the data directory.
@@ -329,14 +329,14 @@ pub fn spawn_device_flow(
                                                             .ok();
                                                             return;
                                                         }
-                                                        let _ = crate::launcher::data::save_microsoft_session(
+                                                        let _ = crate::data::save_microsoft_session(
                                                             &profile.name,
                                                             &session.mc_access_token,
                                                             &session.ms_refresh_token,
                                                             &profile.id,
                                                         );
                                                         let _ =
-                                                            crate::launcher::data::set_loginscreen_skipped(
+                                                            crate::data::set_loginscreen_skipped(
                                                                 true,
                                                             );
                                                         tracing::info!(
@@ -411,6 +411,98 @@ pub fn refresh_session_blocking(refresh_token_value: &str) -> Result<AuthSession
         .build()
         .context("building auth runtime")?;
     rt.block_on(refresh_token(refresh_token_value))
+}
+
+// ---------------------------------------------------------------------------
+// One-shot device flow — for hosts without an event loop (the Android UI)
+// ---------------------------------------------------------------------------
+
+/// Outcome of one [`device_flow_sign_in_blocking`] cycle, serializable for
+/// the JNI/JSON bridge: the caller polls on its own timer.
+#[derive(Debug, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum DeviceFlowStep {
+    /// The user has not finished authorizing yet — poll again later.
+    Pending,
+    /// The flow completed; the session and the Microsoft account are saved.
+    SignedIn { username: String, uuid: String },
+}
+
+/// One token-endpoint request of the device flow (no sleep, no loop):
+/// `Ok(None)` = `authorization_pending`, `Ok(Some)` = the MS token.
+#[allow(dead_code)]
+pub async fn poll_for_token_once(
+    device_code: &str,
+) -> Result<Option<MsTokenResponse>> {
+    let client = reqwest::Client::new();
+    let params = [
+        ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+        ("client_id", CLIENT_ID),
+        ("device_code", device_code),
+    ];
+
+    let res = client
+        .post("https://login.microsoftonline.com/consumers/oauth2/v2.0/token")
+        .form(&params)
+        .send()
+        .await?;
+
+    if res.status().is_success() {
+        return Ok(Some(res.json::<MsTokenResponse>().await?));
+    }
+
+    let err_json: serde_json::Value = res.json().await.unwrap_or_default();
+    let err = err_json["error"].as_str().unwrap_or("unknown_error");
+    match err {
+        "authorization_pending" => Ok(None),
+        "slow_down" => Ok(None),
+        "expired_token" => bail!("Device code expired. Please try again."),
+        "authorization_declined" => bail!("Authentication declined."),
+        _ => bail!("Failed to authenticate: {}", err),
+    }
+}
+
+/// The sign-in half of [`spawn_device_flow`] as a single blocking call:
+/// polls the token endpoint once and, when the user has authorized, walks
+/// the Xbox/XSTS/Minecraft chain, saves the session (session.json) and the
+/// Microsoft account (dayz-mc/Users/), and returns who signed in.
+pub fn device_flow_sign_in_blocking(device_code: &str) -> Result<DeviceFlowStep> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("building the device-code sign-in runtime")?;
+    rt.block_on(async {
+        let Some(ms_token) = poll_for_token_once(device_code).await? else {
+            return Ok(DeviceFlowStep::Pending);
+        };
+        let (xbl_token, uhs) = authenticate_xbl(&ms_token.access_token).await?;
+        let xsts_token = authenticate_xsts(&xbl_token).await?;
+        let mc_token = authenticate_minecraft(&uhs, &xsts_token).await?;
+        let profile = get_minecraft_profile(&mc_token).await?;
+        let session = AuthSession {
+            mc_access_token: mc_token,
+            ms_refresh_token: ms_token.refresh_token.clone().unwrap_or_default(),
+            username: profile.name.clone(),
+            uuid: profile.id.clone(),
+            expires_at: chrono::Utc::now().timestamp() + ms_token.expires_in as i64,
+        };
+        save_session(&session)?;
+        crate::data::save_microsoft_session(
+            &profile.name,
+            &session.mc_access_token,
+            &session.ms_refresh_token,
+            &profile.id,
+        )?;
+        crate::data::set_loginscreen_skipped(true)?;
+        tracing::info!(
+            "Signed in as {} ({}), saved to dayz-mc/Users/",
+            profile.name, profile.id
+        );
+        Ok(DeviceFlowStep::SignedIn {
+            username: profile.name,
+            uuid: profile.id,
+        })
+    })
 }
 
 #[allow(dead_code)]

@@ -20,8 +20,26 @@ use std::path::PathBuf;
 // Paths
 // ---------------------------------------------------------------------------
 
+/// Data-dir override pinned by a mobile host (the Android app's private
+/// storage). Desktop never sets this — it uses `DAYZ_MC_HOME` / the
+/// platform data dir.
+static BASE_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Pins the launcher data folder, creating it if missing. Once set this
+/// wins over `DAYZ_MC_HOME` and the platform data dir; subsequent calls
+/// are ignored (the launcher runs against one home per process).
+pub fn set_base_dir(dir: PathBuf) {
+    if let Err(prior) = BASE_DIR.set(dir) {
+        tracing::debug!("data dir already pinned: {}", prior.display());
+    }
+}
+
 /// Returns `.../dayz-mc` base data directory, creating it if missing.
 pub fn data_dir() -> Result<PathBuf> {
+    if let Some(p) = BASE_DIR.get() {
+        std::fs::create_dir_all(p)?;
+        return Ok(p.clone());
+    }
     if let Ok(custom) = std::env::var("DAYZ_MC_HOME") {
         let p = PathBuf::from(custom);
         std::fs::create_dir_all(&p)?;
@@ -342,7 +360,7 @@ pub fn account_status() -> AccountStatus {
     match active_account_kind() {
         Some("microsoft") => {
             // `session.json` (written by the auth chain) carries expires_at.
-            match crate::launcher::auth::load_session() {
+            match crate::auth::load_session() {
                 Ok(session)
                     if session.expires_at > 0
                         && chrono::Utc::now().timestamp() + 600
@@ -387,7 +405,7 @@ pub fn saved_accounts() -> Vec<(String, &'static str)> {
 pub fn switch_active_account(name: &str) -> Result<()> {
     let file = LoginSessionFile::load_or_init()?;
     if let Some(entry) = file.login_session.user_microsoft.get(name) {
-        let _ = crate::launcher::auth::save_session(&crate::launcher::auth::AuthSession {
+        let _ = crate::auth::save_session(&crate::auth::AuthSession {
             mc_access_token: entry.token.clone(),
             ms_refresh_token: entry.session.clone(),
             username: name.to_string(),
@@ -407,7 +425,7 @@ pub fn switch_active_account(name: &str) -> Result<()> {
         .save()?;
         Ok(())
     } else if let Some(entry) = file.login_session.user_elyby.get(name) {
-        let _ = crate::launcher::auth::save_session(&crate::launcher::auth::AuthSession {
+        let _ = crate::auth::save_session(&crate::auth::AuthSession {
             mc_access_token: entry.token.clone(),
             ms_refresh_token: entry.session.clone(),
             username: name.to_string(),
@@ -427,7 +445,7 @@ pub fn switch_active_account(name: &str) -> Result<()> {
         .save()?;
         Ok(())
     } else if let Some(entry) = file.login_session.user_offline.get(name) {
-        let _ = crate::launcher::auth::save_session(&crate::launcher::auth::AuthSession {
+        let _ = crate::auth::save_session(&crate::auth::AuthSession {
             mc_access_token: String::new(),
             ms_refresh_token: String::new(),
             username: name.to_string(),
@@ -453,7 +471,7 @@ pub fn switch_active_account(name: &str) -> Result<()> {
 
 /// Sign out: clear the active session files (saved accounts are kept).
 pub fn clear_active_session() -> Result<()> {
-    let _ = std::fs::remove_file(crate::launcher::auth::data_dir()?.join("session.json"));
+    let _ = std::fs::remove_file(crate::auth::data_dir()?.join("session.json"));
     StoredSessionFile::default().save()?;
     Ok(())
 }

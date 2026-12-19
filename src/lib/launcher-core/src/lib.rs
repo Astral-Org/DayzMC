@@ -1,0 +1,24 @@
+//! FolaMC launcher core — the launcher logic shared by every front-end.
+//!
+//! PrismLauncher-style `logic/` tree: auth (Microsoft device-code, Ely.By,
+//! offline), accounts/sessions, settings.json, the data folder, the Java
+//! catalog (Minecraft versions, Modrinth/CurseForge, loaders), instance
+//! management, client-jar downloads, dependency probes, Discord Rich
+//! Presence, and the launcher folder layout.
+//!
+//! The crate is deliberately UI-free: the desktop app (GPUI) and the
+//! Android engine (`src/android/lib/mobile-java`) both link it and render
+//! their own front-ends over the same behavior.
+//!
+//! Desktop uses the platform data dir (or `DAYZ_MC_HOME`); a mobile host
+//! pins its private storage first via [`data::set_base_dir`].
+
+pub mod auth;
+pub mod config;
+pub mod data;
+pub mod deps;
+pub mod discord;
+pub mod downloads;
+pub mod elyby;
+pub mod java;
+pub mod versions;

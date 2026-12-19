@@ -17,7 +17,7 @@ use std::sync::mpsc::Sender;
 use std::sync::Once;
 use std::time::Duration;
 
-use crate::launcher::config;
+use crate::config;
 
 pub const MINECRAFT_FILE: &str = "minecraft_versions.json";
 pub const MODRINTH_MOD_FILE: &str = "modrinth_mod.json";

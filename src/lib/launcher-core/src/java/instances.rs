@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-use crate::launcher::config;
+use crate::config;
 
 /// Persisted `instance.json` stored inside every instance folder.
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -19,7 +19,7 @@
 use anyhow::Result;
 use std::path::PathBuf;
 
-use crate::launcher::data;
+use crate::data;
 
 /// `.../dayz-mc/launcher`
 pub fn launcher_root() -> Result<PathBuf> {

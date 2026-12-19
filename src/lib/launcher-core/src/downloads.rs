@@ -12,8 +12,8 @@ use anyhow::Result;
 use serde_json::Value;
 use std::path::PathBuf;
 
-use crate::launcher::config;
-use crate::launcher::java::catalog;
+use crate::config;
+use crate::java::catalog;
 
 /// One downloaded jar on disk: file name + bytes.
 pub type ClientJar = (String, u64);

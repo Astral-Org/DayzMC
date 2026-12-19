@@ -1,13 +1,5 @@
-//! Launcher logic parts (PrismLauncher-style `logic/`): auth, versions,
-//! downloads, config, data folder, dependency checks, and the Java-mode
-//! catalog/instances.
+//! Compatibility shim: the launcher logic lives in the `launcher-core`
+//! crate (`src/lib/launcher-core`), shared with the Android engine, so
+//! every desktop path `crate::launcher::X` keeps resolving unchanged.
 
-pub mod auth;
-pub mod config;
-pub mod data;
-pub mod deps;
-pub mod discord;
-pub mod downloads;
-pub mod elyby;
-pub mod java;
-pub mod versions;
+pub use launcher_core::*;

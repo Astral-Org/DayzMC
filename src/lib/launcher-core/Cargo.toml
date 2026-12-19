@@ -1,0 +1,28 @@
+[package]
+name = "launcher-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "FolaMC launcher logic — shared by the desktop app and the Android engine"
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+# The launcher's own network stack. rustls (not native-tls/OpenSSL) so the
+# same crate also builds under the Android NDK with no host OpenSSL.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "time"] }
+
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "5.0"
+
+# Catalog icon pipeline: decode + resize PNGs (and pin animated GIF icons
+# to their first frame).
+image = { version = "0.25", default-features = false, features = ["png", "gif"] }
