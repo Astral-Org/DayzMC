@@ -1,0 +1,355 @@
+package org.fola.folamc.ui;
+
+import android.app.Activity;
+import android.graphics.Color;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import org.fola.folamc.Engine;
+import org.fola.folamc.Launcher;
+import org.fola.folamc.R;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/**
+ * The Home tab — the desktop's hero (welcome badge, the Create-instance
+ * split button), the mobile-engine card (the P0 probe lives on as a
+ * status line), the "Your instances" card row, and the import footer,
+ * all over the animated 11-shape background.
+ */
+public final class HomeTab extends FrameLayout {
+
+    private final Activity activity;
+    private final MainView shell;
+    private LinearLayout content;
+    private LinearLayout instancesRow;
+    private TextView instancesCount;
+    private LinearLayout engineCard;
+    private boolean built;
+
+    public HomeTab(Activity activity, MainView shell) {
+        super(activity);
+        this.activity = activity;
+        this.shell = shell;
+        setLayoutParams(new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        build();
+    }
+
+    private void build() {
+        FolaTheme.Spec theme = FolaApp.get().theme();
+        setBackgroundColor(theme.background);
+
+        // The drifting shapes behind everything.
+        addView(new HomeBackgroundView(activity), new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        android.widget.ScrollView scroll = new android.widget.ScrollView(activity);
+        content = Ui.column(activity, 0);
+        int hpad = Ui.dp(activity, 24);
+        content.setPadding(hpad, Ui.dp(activity, 20), hpad, Ui.dp(activity, 24));
+        scroll.addView(content, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        addView(scroll, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // ── the hero ──────────────────────────────────────────────────────
+        LinearLayout hero = Ui.column(activity, 0);
+        hero.setGravity(Gravity.CENTER_HORIZONTAL);
+
+        FrameLayout badge = new FrameLayout(activity);
+        badge.setBackground(Ui.rounded(activity, theme.primaryContainer, 30));
+        int badgeSize = Ui.dp(activity, 90);
+        android.widget.ImageView play = new android.widget.ImageView(activity);
+        play.setImageResource(R.drawable.ic_sports_esports);
+        play.setColorFilter(theme.onPrimaryContainer);
+        FrameLayout.LayoutParams playLp = new FrameLayout.LayoutParams(
+                Ui.dp(activity, 46), Ui.dp(activity, 46), Gravity.CENTER);
+        badge.addView(play, playLp);
+
+        FrameLayout tertiary = new FrameLayout(activity);
+        tertiary.setBackground(Ui.rounded(activity, theme.tertiaryContainer, 16));
+        int tertiarySize = Ui.dp(activity, 32);
+        android.widget.ImageView spark = new android.widget.ImageView(activity);
+        spark.setImageResource(R.drawable.ic_auto_awesome);
+        spark.setColorFilter(theme.onTertiaryContainer);
+        tertiary.addView(spark, new FrameLayout.LayoutParams(
+                Ui.dp(activity, 16), Ui.dp(activity, 16), Gravity.CENTER));
+        FrameLayout.LayoutParams tertiaryLp = new FrameLayout.LayoutParams(
+                tertiarySize, tertiarySize, Gravity.BOTTOM | Gravity.END);
+        badge.addView(tertiary, tertiaryLp);
+
+        hero.addView(badge, new LinearLayout.LayoutParams(badgeSize, badgeSize));
+
+        TextView welcome = Ui.text(activity, "Welcome to FolaMC", 24, theme.onBackground, true);
+        LinearLayout.LayoutParams welcomeLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        welcomeLp.gravity = Gravity.CENTER_HORIZONTAL;
+        welcomeLp.topMargin = Ui.dp(activity, 12);
+        hero.addView(welcome, welcomeLp);
+
+        TextView ready = Ui.text(activity, "Ready to start playing?",
+                15, theme.onSurfaceVariant, false);
+        LinearLayout.LayoutParams readyLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        readyLp.gravity = Gravity.CENTER_HORIZONTAL;
+        readyLp.topMargin = Ui.dp(activity, 2);
+        hero.addView(ready, readyLp);
+
+        content.addView(hero, Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // The hero action: the Create-instance split button + menu.
+        Button create = new Button(activity);
+        create.setText("Create instance");
+        create.setAllCaps(false);
+        create.setTextColor(theme.onPrimary);
+        create.setBackground(Ui.ripple(activity, theme.primary, 24));
+        LinearLayout.LayoutParams createLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        createLp.gravity = Gravity.CENTER_HORIZONTAL;
+        createLp.topMargin = Ui.dp(activity, 16);
+        content.addView(create, createLp);
+        create.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                shell.openCreateDialog();
+            }
+        });
+
+        LinearLayout createRow = Ui.row(activity);
+        createRow.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rowLp.topMargin = Ui.dp(activity, 4);
+        createRow.addView(link("Custom setup", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                shell.openCreateDialog();
+            }
+        }));
+        TextView dot = Ui.text(activity, "  \u00B7  ", 12, theme.onSurfaceFaint, false);
+        createRow.addView(dot);
+        createRow.addView(link("Import instance", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                shell.openCreateDialog();
+            }
+        }));
+        content.addView(createRow, rowLp);
+
+        // ── the mobile engine card (the P0 probe, reborn) ───────────────
+        engineCard = Ui.column(activity, 0);
+        engineCard.setBackground(Ui.rounded(activity, theme.surface, 16));
+        int pad = Ui.dp(activity, 14);
+        engineCard.setPadding(pad, pad, pad, pad);
+        LinearLayout.LayoutParams engineLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        engineLp.topMargin = Ui.dp(activity, 20);
+        content.addView(engineCard, engineLp);
+        fillEngineCard();
+
+        // ── Your instances ────────────────────────────────────────────
+        LinearLayout header = Ui.row(activity);
+        android.widget.ImageView mark = new android.widget.ImageView(activity);
+        mark.setImageResource(R.drawable.ic_inventory_2);
+        mark.setColorFilter(theme.onSurfaceVariant);
+        LinearLayout.LayoutParams markLp = new LinearLayout.LayoutParams(
+                Ui.dp(activity, 20), Ui.dp(activity, 20));
+        markLp.rightMargin = Ui.dp(activity, 8);
+        header.addView(mark, markLp);
+
+        TextView title = Ui.text(activity, "Your instances", 16, theme.onBackground, true);
+        header.addView(title, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        instancesCount = Ui.text(activity, "(0)", 14, theme.onSurfaceVariant, false);
+        LinearLayout.LayoutParams countLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        countLp.leftMargin = Ui.dp(activity, 6);
+        header.addView(instancesCount, countLp);
+
+        LinearLayout.LayoutParams headerLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        headerLp.topMargin = Ui.dp(activity, 24);
+        headerLp.bottomMargin = Ui.dp(activity, 8);
+        content.addView(header, headerLp);
+
+        HorizontalScrollView scroller = new HorizontalScrollView(activity);
+        scroller.setHorizontalScrollBarEnabled(false);
+        instancesRow = new LinearLayout(activity);
+        instancesRow.setOrientation(LinearLayout.HORIZONTAL);
+        scroller.addView(instancesRow, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        content.addView(scroller, Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // ── footer: the import pitch ─────────────────────────────────
+        LinearLayout footer = Ui.column(activity, 0);
+        footer.setGravity(Gravity.CENTER_HORIZONTAL);
+        TextView pitch = Ui.text(activity, "Escaping another launcher?",
+                14, theme.onSurfaceVariant, false);
+        LinearLayout.LayoutParams pitchLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pitchLp.gravity = Gravity.CENTER_HORIZONTAL;
+        pitchLp.topMargin = Ui.dp(activity, 28);
+        footer.addView(pitch, pitchLp);
+
+        Button importButton = new Button(activity);
+        importButton.setText("Import from launcher");
+        importButton.setAllCaps(false);
+        importButton.setTextColor(theme.onSecondaryContainer);
+        importButton.setBackground(Ui.ripple(activity, theme.secondaryContainer, 20));
+        LinearLayout.LayoutParams importLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        importLp.gravity = Gravity.CENTER_HORIZONTAL;
+        importLp.topMargin = Ui.dp(activity, 8);
+        importLp.bottomMargin = Ui.dp(activity, 12);
+        footer.addView(importButton, importLp);
+        importButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                shell.openCreateDialog();
+            }
+        });
+        content.addView(footer, Ui.linear(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        built = true;
+    }
+
+    /** A small tonal text link (the split-button menu entries on phones). */
+    private TextView link(String label, View.OnClickListener click) {
+        TextView view = Ui.text(activity, label, 12, FolaApp.get().theme().primary, true);
+        view.setPadding(0, Ui.dp(activity, 8), 0, Ui.dp(activity, 8));
+        view.setOnClickListener(click);
+        return view;
+    }
+
+    private void fillEngineCard() {
+        final FolaTheme.Spec theme = FolaApp.get().theme();
+        engineCard.removeAllViews();
+        try {
+            String version = Engine.nativeVersion();
+            String probe = Engine.nativeProbe();
+            String firstLine = probe.split("\n")[0].trim();
+            LinearLayout row = Ui.row(activity);
+            android.widget.ImageView icon = new android.widget.ImageView(activity);
+            icon.setImageResource(R.drawable.ic_deployed_code);
+            icon.setColorFilter(theme.onSecondaryContainer);
+            LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(
+                    Ui.dp(activity, 20), Ui.dp(activity, 20));
+            iconLp.rightMargin = Ui.dp(activity, 10);
+            row.addView(icon, iconLp);
+            TextView name = Ui.text(activity, "FolaMC Mobile Java Engine",
+                    14, theme.onBackground, true);
+            row.addView(name, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            engineCard.addView(row, Ui.linear(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            TextView status = Ui.text(activity, version + "  \u00B7  " + firstLine,
+                    12, theme.onSurfaceVariant, false);
+            status.setLineSpacing(Ui.dp(activity, 2), 1f);
+            engineCard.addView(status, Ui.linear(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        } catch (Throwable missing) {
+            TextView status = Ui.text(activity,
+                    "Native library not loaded \u2014 the APK is missing "
+                            + "libdayzmc_mobile_java.so for this device's ABI.",
+                    12, theme.error, false);
+            status.setLineSpacing(Ui.dp(activity, 2), 1f);
+            engineCard.addView(status, Ui.linear(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+    }
+
+    /** Refresh the instance row + engine card (called on tab select). */
+    public void reload() {
+        if (!built) {
+            return;
+        }
+        FolaApp.get().call(new FolaApp.LauncherCall<JSONArray>() {
+            @Override
+            public JSONArray run() throws Exception {
+                return new JSONArray(Launcher.instancesList());
+            }
+        }, new FolaApp.Ui<JSONArray>() {
+            @Override
+            public void onUi(JSONArray instances) {
+                paintInstances(instances);
+            }
+        });
+    }
+
+    private void paintInstances(JSONArray instances) {
+        final FolaTheme.Spec theme = FolaApp.get().theme();
+        instancesRow.removeAllViews();
+        int count = instances == null ? 0 : instances.length();
+        instancesCount.setText("(" + count + ")");
+        if (count == 0) {
+            TextView empty = Ui.text(activity,
+                    "No instances yet \u2014 create one, or install from Discover.",
+                    13, theme.onSurfaceVariant, false);
+            instancesRow.addView(empty, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            return;
+        }
+        for (int i = 0; i < count; i++) {
+            JSONObject cfg = instances.optJSONObject(i);
+            if (cfg == null) {
+                continue;
+            }
+            instancesRow.addView(instanceCard(cfg, theme));
+            android.view.View gap = new android.view.View(activity);
+            instancesRow.addView(gap, new LinearLayout.LayoutParams(
+                    Ui.dp(activity, 12), 0));
+        }
+    }
+
+    private LinearLayout instanceCard(JSONObject cfg, FolaTheme.Spec theme) {
+        LinearLayout card = Ui.column(activity, 0);
+        card.setBackground(Ui.rounded(activity, theme.surface, 16));
+        int pad = Ui.dp(activity, 12);
+        card.setPadding(pad, pad, pad, pad);
+        int width = Ui.dp(activity, 196);
+        int height = Ui.dp(activity, 196);
+
+        String bgHex = cfg.optString("icon_bg", "#6750A4");
+        int bg = FolaTheme.parseHex(bgHex, 0xFF6750A4);
+
+        FrameLayout iconTile = new FrameLayout(activity);
+        iconTile.setBackground(Ui.rounded(activity, bg, 13));
+        int tile = Ui.dp(activity, 36);
+        android.widget.ImageView symbol = new android.widget.ImageView(activity);
+        symbol.setImageResource(R.drawable.ic_deployed_code);
+        symbol.setColorFilter(0xFF211A2E);
+        iconTile.addView(symbol, new FrameLayout.LayoutParams(
+                Ui.dp(activity, 19), Ui.dp(activity, 19), Gravity.CENTER));
+        card.addView(iconTile, new LinearLayout.LayoutParams(tile, tile));
+
+        TextView name = Ui.text(activity, cfg.optString("name", "Instance"),
+                14, theme.onBackground, true);
+        name.setSingleLine(true);
+        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams nameLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        nameLp.topMargin = Ui.dp(activity, 8);
+        card.addView(name, nameLp);
+
+        String meta = cfg.optString("loader", "Vanilla")
+                + " \u00B7 " + cfg.optString("game_version", "");
+        card.addView(Ui.text(activity, meta, 12, theme.onSurfaceVariant, false),
+                Ui.linear(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        String created = "Created " + Ui.relativeTime(cfg.optString("created_at", ""));
+        card.addView(Ui.text(activity, created, 11, theme.onSurfaceFaint, false),
+                Ui.linear(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        return card;
+    }
+}
