@@ -507,6 +507,29 @@ pub fn cache_clear(kind: &str) -> String {
 mod tests {
     use super::*;
 
+    /// One data dir per test process, tests serialized: `set_base_dir`
+    /// wins only once (a process has one launcher home), so parallel
+    /// per-test dirs would race. The lock + shared dir keep the stateful
+    /// tests hermetic without flakes; read-only tests run against the
+    /// same harmless empty home.
+    fn with_test_data_dir<T>(f: impl FnOnce() -> T) -> T {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        static DIR: std::sync::OnceLock<std::path::PathBuf> =
+            std::sync::OnceLock::new();
+        let _guard = LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = DIR.get_or_init(|| {
+            let d = std::env::temp_dir()
+                .join(format!("folamc-jni-tests-{}", std::process::id()));
+            data::set_base_dir(d.clone());
+            d
+        });
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir).unwrap();
+        let out = f();
+        let _ = std::fs::remove_dir_all(dir);
+        out
+    }
+
     #[test]
     fn version_info_is_json() {
         let v: Value = serde_json::from_str(&version_info()).unwrap();
@@ -516,44 +539,45 @@ mod tests {
 
     #[test]
     fn accounts_state_is_json_with_defaults() {
-        // A fresh temp dir keeps the test hermetic.
-        let dir = std::env::temp_dir().join(format!("folamc-jni-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        data::set_base_dir(dir.clone());
-        let state: Value = serde_json::from_str(&accounts_state()).unwrap();
-        assert_eq!(state["status"], "Not signed in");
-        assert_eq!(state["username"], Value::Null);
-        assert_eq!(state["premium"], false);
-        let _ = std::fs::remove_dir_all(&dir);
+        with_test_data_dir(|| {
+            let state: Value = serde_json::from_str(&accounts_state()).unwrap();
+            assert_eq!(state["status"], "Not signed in");
+            assert_eq!(state["username"], Value::Null);
+            assert_eq!(state["premium"], false);
+        });
     }
 
     #[test]
     fn catalog_shapes_round_trip() {
-        let state: Value = serde_json::from_str(&catalog_state()).unwrap();
-        assert!(state["versions"].is_u64());
-        let items: Value = serde_json::from_str(&catalog_items("modrinth", "modpack")).unwrap();
-        assert!(items["items"].is_array());
-        let search: Value = serde_json::from_str(&catalog_search("fabric")).unwrap();
-        assert!(search["total"].is_u64());
+        with_test_data_dir(|| {
+            let state: Value = serde_json::from_str(&catalog_state()).unwrap();
+            assert!(state["versions"].is_u64());
+            let items: Value =
+                serde_json::from_str(&catalog_items("modrinth", "modpack")).unwrap();
+            assert!(items["items"].is_array());
+            let search: Value = serde_json::from_str(&catalog_search("fabric")).unwrap();
+            assert!(search["total"].is_u64());
+        });
     }
 
     #[test]
     fn instances_list_is_an_array() {
-        let raw = instances_list();
-        let v: Value = serde_json::from_str(&raw).unwrap();
-        assert!(v.is_array());
+        with_test_data_dir(|| {
+            let raw = instances_list();
+            let v: Value = serde_json::from_str(&raw).unwrap();
+            assert!(v.is_array());
+        });
     }
 
     #[test]
     fn settings_round_trip_through_the_bridge() {
-        let dir = std::env::temp_dir().join(format!("folamc-settings-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        data::set_base_dir(dir.clone());
-        let raw = settings_get();
-        let v: Value = serde_json::from_str(&raw).unwrap();
-        assert_eq!(v["appearance"]["mode"], "dark");
-        let applied: Value = serde_json::from_str(&settings_apply(&raw)).unwrap();
-        assert_eq!(applied["ok"], true);
-        let _ = std::fs::remove_dir_all(&dir);
+        with_test_data_dir(|| {
+            let raw = settings_get();
+            let v: Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(v["appearance"]["mode"], "dark");
+            let applied: Value =
+                serde_json::from_str(&settings_apply(&raw)).unwrap();
+            assert_eq!(applied["ok"], true);
+        });
     }
 }
