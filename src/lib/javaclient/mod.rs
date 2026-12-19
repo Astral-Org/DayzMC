@@ -257,6 +257,43 @@ impl CatalogRowVm {
     }
 }
 
+/// Live catalog search state for the Discover search box. While a query is
+/// present, the list shows live Modrinth/CurseForge results instead of
+/// filtering only the cached top-downloaded JSON.
+struct LiveSearchState {
+    /// Source/kind/query the current `items` (or in-flight request) belong
+    /// to. `None` before the first live search and after a cancel/retry.
+    key: Option<(CatalogSource, CatalogKind, String)>,
+    items: Vec<CatalogItem>,
+    total: usize,
+    loading: bool,
+    error: Option<String>,
+    /// Bumped for every new search so stale responses are dropped.
+    generation: u64,
+}
+
+impl LiveSearchState {
+    fn new() -> Self {
+        Self {
+            key: None,
+            items: Vec::new(),
+            total: 0,
+            loading: false,
+            error: None,
+            generation: 0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.key = None;
+        self.items.clear();
+        self.total = 0;
+        self.loading = false;
+        self.error = None;
+        self.generation = self.generation.wrapping_add(1);
+    }
+}
+
 /// Discover sort options — Modrinth's own sort list (the site's "Sort by"
 /// dropdown), so the launcher's picker matches what the catalog site
 /// offers. Indices are `discover_sort` values.
@@ -294,6 +331,7 @@ pub struct JavaClientView {
     discover_rows: Vec<Rc<CatalogRowVm>>,
     discover_total: usize,
     discover_items_dirty: bool,
+    live_search: LiveSearchState,
     icon_cache: HashMap<String, PathBuf>,
     pending_icons: HashSet<String>,
     failed_icons: HashSet<String>,
@@ -698,6 +736,7 @@ impl JavaClientView {
             discover_rows: Vec::new(),
             discover_total: 0,
             discover_items_dirty: true,
+            live_search: LiveSearchState::new(),
             icon_cache: HashMap::new(),
             pending_icons: HashSet::new(),
             failed_icons: HashSet::new(),
@@ -1043,6 +1082,82 @@ impl JavaClientView {
         self.dialogs.version_choices_dirty = true;
     }
 
+    /// Start (or keep) one live catalog search for the current search box
+    /// query. Results are fetched off the UI thread; a newer query bumps the
+    /// generation so older responses are ignored.
+    fn ensure_live_search(
+        &mut self,
+        source: CatalogSource,
+        kind: CatalogKind,
+        query: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let query = query.trim();
+        if query.is_empty() {
+            return;
+        }
+        let key = (source, kind, query.to_lowercase());
+        if self.live_search.key.as_ref() == Some(&key) {
+            return;
+        }
+        self.live_search.generation = self.live_search.generation.wrapping_add(1);
+        let generation = self.live_search.generation;
+        self.live_search.key = Some(key);
+        self.live_search.items.clear();
+        self.live_search.total = 0;
+        self.live_search.loading = true;
+        self.live_search.error = None;
+        self.discover_items_dirty = true;
+
+        let query_owned = query.to_string();
+        let log_query = query_owned.clone();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let result = catalog::search_live_blocking(source, kind, &query_owned, 100);
+            let _ = tx.send(result);
+        });
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { rx.recv().ok() })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.live_search.generation != generation {
+                    return;
+                }
+                view.live_search.loading = false;
+                match result {
+                    Some(Ok(live)) => {
+                        tracing::info!(
+                            "Live {} search for {:?}: {} hits (total {})",
+                            source.label(),
+                            log_query,
+                            live.items.len(),
+                            live.total
+                        );
+                        view.live_search.items = live.items;
+                        view.live_search.total = live.total;
+                        view.live_search.error = None;
+                    }
+                    Some(Err(err)) => {
+                        tracing::warn!("Live {} search failed: {}", source.label(), err);
+                        view.live_search.items.clear();
+                        view.live_search.total = 0;
+                        view.live_search.error = Some(err);
+                    }
+                    None => {
+                        view.live_search.items.clear();
+                        view.live_search.total = 0;
+                        view.live_search.error = Some("search worker stopped".into());
+                    }
+                }
+                view.discover_items_dirty = true;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn ensure_discover_items(
         &mut self,
         source: CatalogSource,
@@ -1055,25 +1170,50 @@ impl JavaClientView {
             return;
         }
         let query_lower = query.trim().to_lowercase();
-        let mut items: Vec<CatalogItem> = match kind {
-            Some(k) => self
-                .catalog
-                .items(source, k)
-                .iter()
-                .filter(|item| query_lower.is_empty() || item.matches(&query_lower))
-                .cloned()
-                .collect(),
-            None => Vec::new(),
+        let live_active = kind.is_some() && !query_lower.is_empty();
+        let total;
+        let mut items: Vec<CatalogItem> = if live_active {
+            let k = kind.unwrap();
+            let live_ready = self
+                .live_search
+                .key
+                .as_ref()
+                .is_some_and(|(src, kind, q)| {
+                    *src == source && *kind == k && *q == query_lower
+                });
+            if live_ready {
+                // While a fresh query is in flight the old rows are already
+                // cleared (skeleton shows instead of stale results).
+                total = self.live_search.total.max(self.live_search.items.len());
+                self.live_search.items.clone()
+            } else {
+                total = 0;
+                Vec::new()
+            }
+        } else {
+            let cached: Vec<CatalogItem> = match kind {
+                Some(k) => self
+                    .catalog
+                    .items(source, k)
+                    .iter()
+                    .filter(|item| query_lower.is_empty() || item.matches(&query_lower))
+                    .cloned()
+                    .collect(),
+                None => Vec::new(),
+            };
+            total = cached.len();
+            cached
         };
         match sort_idx {
-            // Relevance: keep the fetch order (the API's own ranking).
+            // Relevance: keep the API's live-ranking order for live results
+            // (and the fetch order for cached items).
             0 => {}
             1 => items.sort_by(|a, b| b.downloads.cmp(&a.downloads)),
             2 => items.sort_by(|a, b| b.follows.cmp(&a.follows)),
             3 => items.sort_by(|a, b| b.created_at.cmp(&a.created_at)),
             _ => items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at)),
         }
-        self.discover_total = items.len();
+        self.discover_total = total;
         // A view count of 0 means "Unlimited": the list is virtualized
         // (`uniform_list`), so every row is cheap and only the visible ones
         // are ever laid out or painted.
@@ -2036,7 +2176,26 @@ impl JavaClientView {
 
         if self.discover_rows.is_empty() {
             let p = self.content_anim_progress(now_ms, 0).1.clamp(0.0, 1.0);
-            let (title, subtitle, icon_name) = if !query.trim().is_empty() {
+            let live_query = tab <= 1 && !query.trim().is_empty();
+            let (title, subtitle, icon_name) = if live_query {
+                if let Some(err) = self.live_search.error.clone() {
+                    (
+                        format!("Could not search {}", source.label()),
+                        err,
+                        "cloud_off",
+                    )
+                } else {
+                    (
+                        format!("No matches for \u{201c}{}\u{201d}", query.trim()),
+                        format!(
+                            "{} returned no {} matching that search. Try different words or another source.",
+                            source.label(),
+                            DISCOVER_TABS[tab].0.to_lowercase()
+                        ),
+                        "search_off",
+                    )
+                }
+            } else if !query.trim().is_empty() {
                 (
                     format!("No matches for \u{201c}{}\u{201d}", query.trim()),
                     format!("Nothing in the cached {} {} list matched. Try another search or source.", source.label(), DISCOVER_TABS[tab].0.to_lowercase()),
@@ -2056,12 +2215,22 @@ impl JavaClientView {
                 )
             };
             let retry_view = view.clone();
+            let retry_live = live_query;
+            let retry_label = if live_query { "Try again" } else { "Fetch again" };
             let retry_btn = material_button("java-discover-retry", ButtonVariant::Tonal)
                 .button_size(ButtonSize::Medium)
                 .icon(button_icon("refresh"))
-                .child("Fetch again")
+                .child(retry_label)
                 .on_click(move |_, _, cx| {
-                    let _ = retry_view.update(cx, |this, cx| this.retry_fetch(cx));
+                    let _ = retry_view.update(cx, |this, cx| {
+                        if retry_live {
+                            this.live_search.reset();
+                            this.discover_items_dirty = true;
+                            cx.notify();
+                        } else {
+                            this.retry_fetch(cx);
+                        }
+                    });
                 });
             return div()
                 .flex_1()
@@ -2144,9 +2313,16 @@ impl JavaClientView {
             1 => Some(CatalogKind::Mod),
             _ => None,
         };
+        let live_active = kind.is_some() && !query.trim().is_empty();
+        if let Some(k) = kind {
+            if live_active {
+                self.ensure_live_search(source, k, &query, cx);
+            }
+        }
         let loading = kind
             .map(|k| self.loading_for(source, k))
-            .unwrap_or(false);
+            .unwrap_or(false)
+            || (live_active && self.live_search.loading);
 
         self.ensure_discover_items(source, kind, &query, sort_idx, view_count);
         let total = self.discover_total;

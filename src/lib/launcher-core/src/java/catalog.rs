@@ -774,6 +774,109 @@ fn run_minecraft() -> Result<FetchOutcome, String> {
     Ok(FetchOutcome::Minecraft(parse_minecraft(&value)))
 }
 
+/// Live Modrinth/CurseForge search results plus the source's total hit
+/// count (when it reports one), used by the Discover search box so typing
+/// queries the live project index instead of filtering only the cached
+/// top-downloaded page.
+#[derive(Clone, Debug)]
+pub struct LiveSearchResult {
+    pub items: Vec<CatalogItem>,
+    pub total: usize,
+}
+
+/// Query the live project index for `query`. Modrinth is asked with its
+/// relevance index (so the `Relevance` sort keeps the API's ranking) and
+/// up to `limit` hits; the UI applies the other sort orders locally.
+pub fn search_live_blocking(
+    source: CatalogSource,
+    kind: CatalogKind,
+    query: &str,
+    limit: usize,
+) -> Result<LiveSearchResult, String> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Ok(LiveSearchResult {
+            items: Vec::new(),
+            total: 0,
+        });
+    }
+    let limit = limit.clamp(1, 100);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let value = rt.block_on(async {
+        let client = client().map_err(|e| e.to_string())?;
+        match source {
+            CatalogSource::Modrinth => {
+                let project_type = match kind {
+                    CatalogKind::Mod => "mod",
+                    CatalogKind::Modpack => "modpack",
+                };
+                get_json(
+                    &client,
+                    "https://api.modrinth.com/v2/search",
+                    &[
+                        ("query", query.to_string()),
+                        ("limit", limit.to_string()),
+                        ("index", "relevance".to_string()),
+                        (
+                            "facets",
+                            format!("[[\"project_type:{project_type}\"]]"),
+                        ),
+                    ],
+                )
+                .await
+            }
+            CatalogSource::CurseForge => {
+                let class_id = match kind {
+                    CatalogKind::Mod => "6",
+                    CatalogKind::Modpack => "4471",
+                };
+                get_json(
+                    &client,
+                    "https://api.curse.tools/v1/cf/mods/search",
+                    &[
+                        ("gameId", "432".to_string()),
+                        ("classId", class_id.to_string()),
+                        ("searchFilter", query.to_string()),
+                        ("sortField", "2".to_string()),
+                        ("sortOrder", "desc".to_string()),
+                        ("pageSize", limit.to_string()),
+                    ],
+                )
+                .await
+            }
+        }
+    })?;
+    let items = match source {
+        CatalogSource::Modrinth => parse_modrinth(&value, kind),
+        CatalogSource::CurseForge => parse_curseforge(&value, kind),
+    };
+    let total = live_search_total(&value, items.len());
+    Ok(LiveSearchResult {
+        total: total.max(items.len()),
+        items,
+    })
+}
+
+/// Total project count for a live search payload: Modrinth reports
+/// `total_hits`, CurseForge reports `pagination.totalCount`; fall back to
+/// the parsed item count when neither is present.
+fn live_search_total(value: &Value, parsed: usize) -> usize {
+    value
+        .get("total_hits")
+        .and_then(|v| v.as_u64())
+        .or_else(|| {
+            value
+                .get("pagination")
+                .and_then(|p| p.get("totalCount"))
+                .and_then(|v| v.as_u64())
+        })
+        .map(|n| n as usize)
+        .unwrap_or(parsed)
+}
+
 fn run_modrinth(kind: CatalogKind) -> Result<FetchOutcome, String> {
     let (file, outcome, project_type) = match kind {
         CatalogKind::Mod => (MODRINTH_MOD_FILE, "mod", "mod"),
@@ -945,5 +1048,80 @@ pub fn spawn_all(tx: Sender<(FetchJob, Result<FetchOutcome, String>)>) {
             }
             let _ = tx.send((job, result));
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn modrinth_live_search_hits_parse_into_catalog_items() {
+        let value = json!({
+            "hits": [{
+                "project_id": "AANobbMI",
+                "slug": "sodium",
+                "title": "Sodium",
+                "description": "Modern rendering engine",
+                "author": "jellysquid3",
+                "downloads": 120000000u64,
+                "follows": 50000u64,
+                "date_created": "2020-12-01T00:00:00Z",
+                "date_modified": "2026-01-01T00:00:00Z",
+                "icon_url": "https://cdn.modrinth.com/sodium.png",
+                "categories": ["optimization"],
+                "display_categories": ["Optimization"],
+                "versions": ["1.21.1"],
+                "project_type": "mod"
+            }],
+            "total_hits": 4321
+        });
+        let items = parse_modrinth(&value, CatalogKind::Mod);
+        assert_eq!(items.len(), 1);
+        let item = &items[0];
+        assert_eq!(item.id, "AANobbMI");
+        assert_eq!(item.title, "Sodium");
+        assert_eq!(item.source, CatalogSource::Modrinth);
+        assert_eq!(item.url, "https://modrinth.com/mod/sodium");
+        assert_eq!(item.downloads, 120000000);
+        assert_eq!(item.follows, 50000);
+        assert_eq!(
+            item.icon_url.as_deref(),
+            Some("https://cdn.modrinth.com/sodium.png")
+        );
+        assert_eq!(live_search_total(&value, items.len()), 4321);
+    }
+
+    #[test]
+    fn curseforge_live_search_payload_parses_and_reports_total() {
+        let value = json!({
+            "data": [{
+                "id": 238222,
+                "name": "Just Enough Items",
+                "summary": "View Items and Recipes",
+                "downloadCount": 9000000u64,
+                "authors": [{ "name": "mezz" }],
+                "categories": [{ "name": "Map and Information" }],
+                "latestFilesIndexes": [{ "gameVersion": "1.20.1" }],
+                "links": { "websiteUrl": "https://www.curseforge.com/minecraft/mc-mods/jei" },
+                "logo": { "thumbnailUrl": "https://cdn/jei.png" }
+            }],
+            "pagination": { "totalCount": 987 }
+        });
+        let items = parse_curseforge(&value, CatalogKind::Mod);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, "238222");
+        assert_eq!(items[0].title, "Just Enough Items");
+        assert_eq!(items[0].author, "mezz");
+        assert_eq!(items[0].source, CatalogSource::CurseForge);
+        assert_eq!(live_search_total(&value, items.len()), 987);
+    }
+
+    #[test]
+    fn live_search_total_falls_back_to_parsed_count_and_never_drops_below_items() {
+        assert_eq!(live_search_total(&json!({}), 7), 7);
+        let modrinth = json!({ "hits": [], "total_hits": 2 });
+        assert_eq!(live_search_total(&modrinth, 5).max(5), 5);
     }
 }
